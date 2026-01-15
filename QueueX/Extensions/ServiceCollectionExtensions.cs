@@ -3,6 +3,9 @@ using QueueX.Services;
 
 namespace QueueX;
 
+/// <summary>
+/// Extensões para configuração do QueueX no DI container (IServiceCollection).
+/// </summary>
 public static class ServiceCollectionExtensions
 {
     
