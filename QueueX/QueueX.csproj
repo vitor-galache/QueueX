@@ -8,7 +8,7 @@
 
 	<PropertyGroup>
 		<PackageId>QueueX</PackageId>
-		<Version>1.0.0</Version>
+		<Version>3.0.0</Version>
 		<Authors>Vitor Galache</Authors>
 		<PackageDescription>
 			Pacote com camada de abstração para facilitar o uso de mensageria (RabbitMQ, Kafka) no ecossistema .NET.

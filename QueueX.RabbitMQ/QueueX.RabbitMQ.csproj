@@ -23,7 +23,7 @@
 
 	<PropertyGroup>
 		<PackageId>QueueX.RabbitMQ</PackageId>
-		<Version>1.0.0</Version>
+		<Version>3.0.0</Version>
 		<Authors>Vitor Galache</Authors>
 		<Description>Pacote com implementação RabbitMQ para QueueX</Description>
 		<PackageIcon>icon.png</PackageIcon>
