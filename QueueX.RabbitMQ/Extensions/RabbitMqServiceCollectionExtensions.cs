@@ -3,9 +3,22 @@ using QueueX.RabbitMQ.Provider;
 
 namespace QueueX.RabbitMQ.Extensions;
 
-internal static class RabbitMqServiceCollectionExtensions
+public static class RabbitMqServiceCollectionExtensions
 {
-    internal static IServiceCollection UseRabbitMq(this IServiceCollection services)
+    /// <summary>
+    /// Adiciona e configura o QueueX com o provedor RabbitMQ.
+    /// </summary>
+    /// <param name="services">A coleção de serviços.</param>
+    /// <param name="configure">Ação para configurar as opções da fila.</param>
+    /// <returns>A coleção de serviços modificada.</returns>
+    public static IServiceCollection AddQueueX(this IServiceCollection services, Action<QueueOptions> configure)
+    {
+        services.AddQueueXOptionsInternal(configure);
+        services.UseRabbitMq();
+        return services;
+    }
+
+    public static IServiceCollection UseRabbitMq(this IServiceCollection services)
     {
         services.AddSingleton<IQueueProvider>(sp =>
         {

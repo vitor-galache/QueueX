@@ -14,7 +14,7 @@ public static class ServiceCollectionExtensions
     /// </summary>
     /// <param name="services">Coleção de serviços do container.</param>
     /// <param name="configure">Ação para configurar o QueueOptions.</param>
-    public static IServiceCollection AddQueueX(this IServiceCollection services, Action<QueueOptions> configure)
+    internal static IServiceCollection AddQueueXOptionsInternal(this IServiceCollection services, Action<QueueOptions> configure)
     {
         var options = new QueueOptions();
         configure(options);
