@@ -6,12 +6,15 @@ Pacote com intuito de simplificar a integração de serviços de mensageria (Rab
 ## Introdução
 
 ### Pré-requisitos
-- .NET 9
+- .NET 9 ou superior
 
 ### Instalação
 
-1. Abra o Package Manager Console no Visual Studio e execute o comando `Install-Package QueueX`
-2. Via CLI execute: `dotnet add package QueueX`
+Para utilizar o RabbitMQ como provedor:
+1. Abra o Package Manager Console no Visual Studio e execute o comando `Install-Package QueueX.RabbitMQ`
+2. Via CLI execute: `dotnet add package QueueX.RabbitMQ`
+
+Nota: O pacote `QueueX` core será instalado automaticamente como dependência.
 
 ## Exemplo de Uso
 
@@ -21,14 +24,19 @@ Adicione a configuração Program.cs do seu serviço para registrar o QueueX e o
 ```csharp
 // Program.cs
 
+var builder = Host.CreateApplicationBuilder(args);
+
+// Configuração do QueueX com RabbitMQ
+// Nota: Certifique-se de ter o pacote QueueX.RabbitMQ instalado
 builder.Services.AddQueueX(options =>
 {
     options.Host = "localhost";
     options.User = "guest";
     options.Password = "guest";
     options.Port = 5672;
-}).UseRabbitMq(); // Configure RabbitMQ ou Kafka aqui
+});
 
+// Registro do consumidor
 builder.Services.AddQueueConsumer<MyConsumer, MyMessage>("queue-test");
 ```
 Integração disponível apenas para RabbitMQ atualmente.
@@ -48,6 +56,7 @@ public class MyMessage
 ### Consumers
 Os consumidores devem implementar a interface IMessageConsumer, que possuí um método HandleAsync que irá indicar como a mensagem será processada ao ser consumida.
 ```csharp
+
 public class MyConsumer : IMessageConsumer<MyMessage>
 {
     public async ValueTask HandleAsync(MyMessage message)
@@ -66,6 +75,7 @@ Para publicar mensagens, basta injetar a interface IMessagePublisher no seu serv
 Exemplo de um BackgroundService que publica mensagens periodicamente:
 
 ```csharp
+
 public class Worker : BackgroundService
 {
     private readonly IMessagePublisher _publisher;
@@ -74,8 +84,9 @@ public class Worker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // Publica uma mensagem do tipo MyMessage na fila "queue-test"
-        await _publisher.PublishAsync(new MyMessage { Texto = "Olá!" }, "queue-test");
+        await _publisher.PublishAsync(new MyMessage { Content = "Olá!" }, "queue-test");
     }
 }
 
+```
 ```
