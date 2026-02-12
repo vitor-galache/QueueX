@@ -1,7 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
+using QueueX.Configuration;
+using QueueX.Contracts;
 using QueueX.Services;
 
-namespace QueueX;
+namespace QueueX.Extensions;
 
 /// <summary>
 /// Extensões para configuração do QueueX no DI container (IServiceCollection).

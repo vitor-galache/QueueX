@@ -1,4 +1,4 @@
-namespace QueueX;
+namespace QueueX.Contracts;
 
 public interface IMessagePublisher
 {

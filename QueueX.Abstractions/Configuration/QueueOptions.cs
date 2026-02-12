@@ -1,4 +1,4 @@
-namespace QueueX;
+namespace QueueX.Configuration;
 
 /// <summary>
 /// Opções de configuração para o QueueX.Abstractions.

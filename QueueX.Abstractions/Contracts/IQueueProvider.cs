@@ -1,5 +1,6 @@
+using QueueX.Configuration;
 
-namespace QueueX;
+namespace QueueX.Contracts;
 
 public interface IQueueProvider
 {

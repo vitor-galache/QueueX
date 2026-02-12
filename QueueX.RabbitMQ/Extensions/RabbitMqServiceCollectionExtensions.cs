@@ -1,4 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using QueueX.Configuration;
+using QueueX.Contracts;
+using QueueX.Extensions;
 using QueueX.RabbitMQ.Provider;
 
 namespace QueueX.RabbitMQ.Extensions;

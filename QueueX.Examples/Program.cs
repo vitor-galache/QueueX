@@ -2,6 +2,7 @@ using QueueX.Examples;
 using QueueX.Examples.Consumers;
 using QueueX.Examples.Messages;
 using QueueX;
+using QueueX.Extensions;
 using QueueX.RabbitMQ.Extensions;
 
 var builder = Host.CreateApplicationBuilder(args);

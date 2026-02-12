@@ -1,4 +1,4 @@
-namespace QueueX;
+namespace QueueX.Contracts;
 
 /// <summary>
 /// Define um consumidor de mensagens tipadas.
