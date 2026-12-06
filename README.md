@@ -1,12 +1,12 @@
 # QueueX
-<img src="https://api.nuget.org/v3-flatcontainer/queuex/1.0.1/icon" alt="Logo do pacote" width="800" height="800" />
+<img src="assets/icon.png" alt="QueueX" width="160" />
 
 Pacote com intuito de simplificar a integração de serviços de mensageria (RabbitMQ, Kafka) com ecossistema .NET.
 
 ## Introdução
 
 ### Pré-requisitos
-- .NET 9 ou superior
+- .NET 10 ou superior
 
 ### Instalação
 

@@ -1,60 +1,38 @@
-name: Build and deploy multiple packages
+name: Publish
 
 on:
   push:
     tags:
       - 'v*.*.*'
 
+permissions:
+  contents: read
+
 jobs:
-  build-and-publish:
+  publish:
     runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Copy README to QueueX folder
-        run: cp README.md QueueX/README.md
-
-      - name: Set up .NET Core
-        uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          global-json-file: global.json
 
       - name: Extract version from tag
-        run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_ENV
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
-      - name: Setup NuGet sources
-        run: |
-          mkdir -p $HOME/local-nuget-feed
-          dotnet nuget add source $HOME/local-nuget-feed --name LocalFeed --configfile $HOME/.nuget/NuGet.Config || true
-          dotnet nuget add source https://api.nuget.org/v3/index.json --name NuGetOrg --configfile $HOME/.nuget/NuGet.Config || true
+      - name: Build
+        run: dotnet build QueueX.slnx --configuration Release -p:Version=$VERSION
 
-      - name: Build QueueX.Abstractions
-        run: dotnet build ./QueueX.Abstractions/QueueX.Abstractions.csproj --configuration Release
+      - name: Test
+        run: dotnet test --solution QueueX.slnx --configuration Release --no-build
 
-      - name: Build QueueX.RabbitMQ
-        run: dotnet build ./QueueX.RabbitMQ/QueueX.RabbitMQ.csproj --configuration Release
+      - name: Pack
+        run: dotnet pack QueueX.slnx --configuration Release --no-build -p:Version=$VERSION --output ./artifacts
 
-      - name: Build QueueX
-        run: dotnet build ./QueueX/QueueX.csproj --configuration Release
-
-      - name: Run tests
-        run: dotnet test --no-build --configuration Release
-
-      - name: Pack QueueX.Abstractions
-        run: dotnet pack ./QueueX.Abstractions/QueueX.Abstractions.csproj --configuration Release /p:PackageVersion=$VERSION -o ./artifacts
-
-      - name: Publish QueueX.Abstractions
-        run: dotnet nuget push ./artifacts/QueueX.Abstractions.*.nupkg -k ${{ secrets.NUGET_TOKEN }} -s https://api.nuget.org/v3/index.json --skip-duplicate
-
-      - name: Pack QueueX.RabbitMQ
-        run: dotnet pack ./QueueX.RabbitMQ/QueueX.RabbitMQ.csproj --configuration Release /p:PackageVersion=$VERSION -o ./artifacts
-
-      - name: Publish QueueX.RabbitMQ
-        run: dotnet nuget push ./artifacts/QueueX.RabbitMQ.*.nupkg -k ${{ secrets.NUGET_TOKEN }} -s https://api.nuget.org/v3/index.json --skip-duplicate
-
-      - name: Pack QueueX
-        run: dotnet pack ./QueueX/QueueX.csproj --configuration Release /p:PackageVersion=$VERSION -o ./artifacts
-
-      - name: Publish QueueX
-        run: dotnet nuget push ./artifacts/QueueX.*.nupkg -k ${{ secrets.NUGET_TOKEN }} -s https://api.nuget.org/v3/index.json --skip-duplicate
+      - name: Push to NuGet
+        run: dotnet nuget push "./artifacts/*.nupkg" --api-key "${{ secrets.NUGET_TOKEN }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
