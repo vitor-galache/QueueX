@@ -1,8 +1,13 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using QueueX.Configuration;
 using QueueX.Contracts;
 using QueueX.Extensions;
+using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Provider;
+using QueueX.RabbitMQ.Publisher;
 
 namespace QueueX.RabbitMQ.Extensions;
 
@@ -25,24 +30,33 @@ public static class RabbitMqServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers RabbitMQ as the QueueX provider.
+    /// Registers RabbitMQ as the QueueX provider. Requires <see cref="QueueOptions"/> to be registered.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection UseRabbitMq(this IServiceCollection services)
     {
-        services.AddSingleton<IQueueProvider>(sp =>
-        {
-            var options = sp.GetRequiredService<QueueOptions>();
-            return new RabbitMqProvider(options);
-        });
-        
-        services.AddTransient<IMessagePublisher>(sp =>
-        {
-            var provider = sp.GetRequiredService<IQueueProvider>();
-            return provider.CreatePublisher();
-        });
-        
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.TryAddSingleton(sp => new RabbitMqConnectionProvider(
+            sp.GetRequiredService<QueueOptions>(),
+            LoggerFactory(sp).CreateLogger<RabbitMqConnectionProvider>()));
+
+        services.TryAddSingleton(sp => new RabbitMqPublisher(
+            sp.GetRequiredService<RabbitMqConnectionProvider>(),
+            sp.GetRequiredService<QueueOptions>()));
+
+        services.TryAddSingleton<IQueueProvider>(sp => new RabbitMqProvider(
+            sp.GetRequiredService<RabbitMqConnectionProvider>(),
+            sp.GetRequiredService<RabbitMqPublisher>(),
+            sp.GetRequiredService<QueueOptions>(),
+            LoggerFactory(sp)));
+
+        services.TryAddSingleton<IMessagePublisher>(sp => sp.GetRequiredService<RabbitMqPublisher>());
+
         return services;
     }
+
+    private static ILoggerFactory LoggerFactory(IServiceProvider sp) =>
+        sp.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance;
 }

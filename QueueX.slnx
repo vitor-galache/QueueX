@@ -6,6 +6,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/QueueX.Tests/QueueX.Tests.csproj" />
+    <Project Path="tests/QueueX.IntegrationTests/QueueX.IntegrationTests.csproj" />
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/QueueX.Examples/QueueX.Examples.csproj" />

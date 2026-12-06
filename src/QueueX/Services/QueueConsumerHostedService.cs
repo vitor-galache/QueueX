@@ -1,28 +1,53 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using QueueX.Configuration;
 using QueueX.Contracts;
 
 namespace QueueX.Services;
 
-internal sealed class QueueConsumerHostedService<TMessage> : IHostedService
+/// <summary>
+/// Hosts one subscription: starts it with the application and drains it on shutdown.
+/// </summary>
+internal sealed class QueueConsumerHostedService<TConsumer, TMessage> : IHostedService, IAsyncDisposable
+    where TConsumer : class, IMessageConsumer<TMessage>
 {
-	private readonly IQueueProvider _provider;
-	private readonly IMessageConsumer<TMessage> _consumer;
-	private readonly string _queueOrTopic;
+    private readonly IQueueProvider _provider;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly string _queueOrTopic;
+    private readonly ConsumerOptions _options;
+    private IConsumerSubscription? _subscription;
 
-	public QueueConsumerHostedService(
-		IQueueProvider provider,
-		IMessageConsumer<TMessage> consumer,
-		string queueOrTopic)
-	{
-		_provider = provider;
-		_consumer = consumer;
-		_queueOrTopic = queueOrTopic;
-	}
+    public QueueConsumerHostedService(
+        IQueueProvider provider,
+        IServiceScopeFactory scopeFactory,
+        string queueOrTopic,
+        ConsumerOptions options)
+    {
+        _provider = provider;
+        _scopeFactory = scopeFactory;
+        _queueOrTopic = queueOrTopic;
+        _options = options;
+    }
 
-	public Task StartAsync(CancellationToken cancellationToken)
-	{
-		return _provider.RegisterConsumer(_queueOrTopic, _consumer);
-	}
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        _subscription = await _provider
+            .SubscribeAsync<TMessage>(_queueOrTopic, HandleAsync, _options, cancellationToken)
+            .ConfigureAwait(false);
+    }
 
-	public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) =>
+        _subscription?.StopAsync(cancellationToken) ?? Task.CompletedTask;
+
+    public ValueTask DisposeAsync() => _subscription?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+    internal async ValueTask HandleAsync(TMessage message, CancellationToken cancellationToken)
+    {
+        var scope = _scopeFactory.CreateAsyncScope();
+        await using (scope.ConfigureAwait(false))
+        {
+            var consumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
+            await consumer.HandleAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+    }
 }
