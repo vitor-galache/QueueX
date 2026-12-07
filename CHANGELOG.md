@@ -1,8 +1,8 @@
 # Changelog
 
-## 4.0.0 (unreleased)
+## 4.0.0 (2026-12-06)
 
-A reliability and performance release. It contains breaking changes; see [Migrating from 3.x](#migrating-from-3x).
+A major release covering reliability, performance, a new builder API, OpenTelemetry and an in-memory provider. It contains breaking changes; see [Migrating from 3.x](#migrating-from-3x).
 
 ### Fixed
 - **Messages are no longer lost when a consumer fails.** Consumption used `autoAck: true`, so a message was gone as soon as it was delivered. Messages are now acknowledged only after the handler succeeds.
