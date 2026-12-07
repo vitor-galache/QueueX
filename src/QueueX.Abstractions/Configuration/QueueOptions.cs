@@ -1,14 +1,16 @@
+using System.Text.Json;
+
 namespace QueueX.Configuration;
 
 /// <summary>
-/// Connection options shared by QueueX providers.
+/// Connection and serialization options shared by QueueX providers.
 /// </summary>
 public class QueueOptions
 {
-    /// <summary>Broker host name.</summary>
-    public string Host { get; set; } = string.Empty;
+    /// <summary>Broker host name. Defaults to <c>localhost</c>.</summary>
+    public string Host { get; set; } = "localhost";
 
-    /// <summary>Broker port.</summary>
+    /// <summary>Broker port. <c>0</c> uses the provider default (5672 for RabbitMQ).</summary>
     public int Port { get; set; }
 
     /// <summary>User name used to authenticate against the broker.</summary>
@@ -17,6 +19,24 @@ public class QueueOptions
     /// <summary>Password used to authenticate against the broker.</summary>
     public string Password { get; set; } = string.Empty;
 
-    /// <summary>Optional instance identifier.</summary>
-    public string? Instance { get; set; }
+    /// <summary>Virtual host (RabbitMQ). Defaults to <c>/</c>.</summary>
+    public string VirtualHost { get; set; } = "/";
+
+    /// <summary>
+    /// Name reported to the broker for this client connection (shown in the management UI).
+    /// Defaults to the entry assembly name.
+    /// </summary>
+    public string? ClientName { get; set; }
+
+    /// <summary>
+    /// How many times the initial connection is retried (with exponential backoff) before giving up.
+    /// Defaults to 5. Once connected, the provider's automatic recovery takes over.
+    /// </summary>
+    public int ConnectionRetryCount { get; set; } = 5;
+
+    /// <summary>
+    /// Serializer options used for message payloads. For trimming/Native AOT, set a
+    /// <see cref="JsonSerializerOptions.TypeInfoResolver"/> (for example a source-generated <c>JsonSerializerContext</c>).
+    /// </summary>
+    public JsonSerializerOptions JsonSerializerOptions { get; set; } = new();
 }

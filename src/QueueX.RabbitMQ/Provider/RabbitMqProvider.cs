@@ -1,70 +1,52 @@
-using System.Text;
-using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using QueueX.Configuration;
 using QueueX.Contracts;
+using QueueX.RabbitMQ.Connection;
+using QueueX.RabbitMQ.Consumer;
 using QueueX.RabbitMQ.Publisher;
-using RabbitMQ.Client;
-using RabbitMQ.Client.Events;
 
 namespace QueueX.RabbitMQ.Provider;
 
 internal sealed class RabbitMqProvider : IQueueProvider
 {
-    private readonly IConnection _connection;
+    private readonly RabbitMqConnectionProvider _connections;
     private readonly QueueOptions _options;
+    private readonly ILoggerFactory _loggerFactory;
 
-    public RabbitMqProvider(QueueOptions options,IConnection? connection = null)
+    public RabbitMqProvider(RabbitMqConnectionProvider connections, RabbitMqPublisher publisher, QueueOptions options, ILoggerFactory loggerFactory)
     {
+        _connections = connections;
+        Publisher = publisher;
         _options = options;
-        _connection = connection ?? new ConnectionFactory
-        {
-            HostName = options.Host,
-            Port = options.Port,
-            UserName = options.User,
-            Password = options.Password,
-        }.CreateConnectionAsync().GetAwaiter().GetResult();
+        _loggerFactory = loggerFactory;
     }
 
     public QueueProvider Provider => QueueProvider.RabbitMq;
 
-    public IMessagePublisher CreatePublisher() => new RabbitMqPublisher(_connection);
+    public IMessagePublisher Publisher { get; }
 
-    public Task RegisterConsumer<T>(string queueOrTopic, IMessageConsumer<T> consumer)
+    public async Task<IConsumerSubscription> SubscribeAsync<TMessage>(
+        string queueOrTopic,
+        MessageHandler<TMessage> handler,
+        ConsumerOptions options,
+        CancellationToken cancellationToken = default)
     {
-        return RegisterConsumerInternal(queueOrTopic, consumer);
+        ArgumentException.ThrowIfNullOrWhiteSpace(queueOrTopic);
+        ArgumentNullException.ThrowIfNull(handler);
+        ArgumentNullException.ThrowIfNull(options);
+        options.Validate();
+
+        var subscription = new RabbitMqSubscription<TMessage>(
+            _connections,
+            queueOrTopic,
+            handler,
+            options,
+            _options.JsonSerializerOptions,
+            _loggerFactory.CreateLogger("QueueX.RabbitMQ.Consumer"));
+
+        await subscription.StartAsync(cancellationToken).ConfigureAwait(false);
+        return subscription;
     }
 
-    private async Task RegisterConsumerInternal<T>(string queueOrTopic, IMessageConsumer<T> consumer)
-    {
-        var channel = await _connection.CreateChannelAsync().ConfigureAwait(false);
-        await channel.QueueDeclareAsync(
-            queue: queueOrTopic,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            arguments: null).ConfigureAwait(false);
-
-        var asyncConsumer = new AsyncEventingBasicConsumer(channel);
-        asyncConsumer.ReceivedAsync += async (sender, ea) =>
-        {
-            try
-            {
-                var json = Encoding.UTF8.GetString(ea.Body.ToArray());
-                var message = JsonSerializer.Deserialize<T>(json);
-                if (message is not null)
-                {
-                    await consumer.HandleAsync(message).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error while processing message: {ex}");
-            }
-        };
-        
-        await channel.BasicConsumeAsync(
-            queue: queueOrTopic,
-            autoAck: true,
-            consumer: asyncConsumer).ConfigureAwait(false);
-    }
+    public ValueTask DisposeAsync() => _connections.DisposeAsync();
 }
