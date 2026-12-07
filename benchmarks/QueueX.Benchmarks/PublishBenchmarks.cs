@@ -2,11 +2,11 @@ using System.Text;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using Microsoft.Extensions.Logging.Abstractions;
-using QueueX.Configuration;
 using QueueX.Contracts;
+using QueueX.RabbitMQ.Configuration;
 using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Publisher;
-using QueueX.RabbitMQ.Serialization;
+using QueueX.Serialization;
 using RabbitMQ.Client;
 
 namespace QueueX.Benchmarks;
@@ -36,17 +36,17 @@ public class PublishBenchmarks
     [GlobalSetup]
     public async Task Setup()
     {
-        var options = new QueueOptions
+        var options = new RabbitMqOptions
         {
             Host = Environment.GetEnvironmentVariable("QUEUEX_BENCH_HOST") ?? "localhost",
-            Port = int.TryParse(Environment.GetEnvironmentVariable("QUEUEX_BENCH_PORT"), out var port) ? port : 0,
+            Port = int.TryParse(Environment.GetEnvironmentVariable("QUEUEX_BENCH_PORT"), out var port) ? port : 5672,
             ConnectionRetryCount = 0,
         };
 
         _connections = new RabbitMqConnectionProvider(options, NullLogger<RabbitMqConnectionProvider>.Instance);
-        var serializer = new JsonMessageSerializer(options.JsonSerializerOptions);
+        var serializer = new SystemTextJsonMessageSerializer();
         _publisher = new RabbitMqPublisher(_connections, options, serializer);
-        _unconfirmedPublisher = new RabbitMqPublisher(_connections, new QueueOptions { PublisherConfirms = false }, serializer);
+        _unconfirmedPublisher = new RabbitMqPublisher(_connections, new RabbitMqOptions { PublisherConfirms = false }, serializer);
 
         _rawConnection = await RabbitMqConnectionProvider.CreateFactory(options).CreateConnectionAsync();
         _admin = await _rawConnection.CreateChannelAsync();
@@ -89,7 +89,7 @@ public class PublishBenchmarks
     /// <summary>The QueueX 3.x publisher, reproduced verbatim for comparison.</summary>
     private sealed class V3Publisher(IConnection connection) : IMessagePublisher
     {
-        public async ValueTask PublishAsync<T>(T message, string destination, CancellationToken cancellationToken = default)
+        public async ValueTask PublishAsync<T>(T message, string destination, PublishProperties? properties, CancellationToken cancellationToken = default)
         {
             await using var channel = await connection.CreateChannelAsync(cancellationToken: cancellationToken);
             var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
@@ -101,7 +101,7 @@ public class PublishBenchmarks
         {
             foreach (var message in messages)
             {
-                await PublishAsync(message, destination, cancellationToken);
+                await PublishAsync(message, destination, null, cancellationToken);
             }
         }
     }

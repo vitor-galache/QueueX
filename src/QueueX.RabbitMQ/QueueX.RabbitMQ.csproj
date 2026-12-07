@@ -3,6 +3,8 @@
   <PropertyGroup>
     <PackageId>QueueX.RabbitMQ</PackageId>
     <Description>RabbitMQ provider for QueueX.</Description>
+    <!-- AOT/trim-safe binding of RabbitMqOptions from IConfiguration. -->
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
     <PackageTags>messaging;queue;rabbitmq;amqp</PackageTags>
   </PropertyGroup>
 
@@ -13,6 +15,8 @@
   <ItemGroup>
     <PackageReference Include="RabbitMQ.Client" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" />
   </ItemGroup>
 
   <ItemGroup>

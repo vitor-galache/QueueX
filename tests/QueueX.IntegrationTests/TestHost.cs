@@ -1,17 +1,22 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using QueueX.Builder;
+using QueueX.Extensions;
 using QueueX.RabbitMQ.Extensions;
 
 namespace QueueX.IntegrationTests;
 
 internal static class TestHost
 {
-    public static IHost Build(RabbitMqFixture rabbit, Action<IServiceCollection> configure, TimeSpan? shutdownTimeout = null)
+    public static IHost Build(RabbitMqFixture rabbit, Action<IQueueXBuilder> configure, TimeSpan? shutdownTimeout = null)
     {
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddQueueX(rabbit.Configure);
+        builder.Services.AddQueueX(queuex =>
+        {
+            queuex.UseRabbitMq(rabbit.Configure);
+            configure(queuex);
+        });
         builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(30));
-        configure(builder.Services);
         return builder.Build();
     }
 

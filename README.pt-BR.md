@@ -2,7 +2,7 @@
 
 <img src="assets/icon.png" alt="QueueX" width="140" align="right" />
 
-**Mensageria leve e de alta performance para .NET.** Publique e consuma mensagens tipadas com uma API mínima e padrões seguros para produção: ack manual, retentativas, dead-letter, desligamento gracioso e publisher confirms.
+**Mensageria leve e de alta performance para .NET.** Publique e consuma mensagens tipadas com uma API mínima e padrões seguros para produção: ack manual, retentativas, dead-letter, desligamento gracioso, publisher confirms e OpenTelemetry.
 
 🇺🇸 [Read in English](README.md)
 
@@ -10,7 +10,7 @@
 |---|---|
 | `QueueX.RabbitMQ` | Provider RabbitMQ: é este que você instala |
 | `QueueX` | Integração com hosting e injeção de dependência (instalado automaticamente) |
-| `QueueX.Abstractions` | Só as interfaces, para bibliotecas que apenas publicam ou consomem |
+| `QueueX.Abstractions` | Só as interfaces, sem dependências, para bibliotecas que apenas publicam ou consomem |
 
 Requer **.NET 10**.
 
@@ -24,17 +24,23 @@ docker compose up -d   # RabbitMQ local, painel em http://localhost:15672
 ```csharp
 var builder = Host.CreateApplicationBuilder(args);
 
-builder.Services.AddQueueX(options =>
-{
-    options.Host = "localhost";
-    options.User = "guest";
-    options.Password = "guest";
-});
-
-builder.Services.AddQueueConsumer<PedidoCriadoConsumer, PedidoCriado>("pedidos");
+builder.Services.AddQueueX(queuex => queuex
+    .UseRabbitMq(builder.Configuration.GetSection("QueueX:RabbitMQ"))
+    .AddConsumer<PedidoCriadoConsumer, PedidoCriado>("pedidos"));
 
 await builder.Build().RunAsync();
 ```
+
+```json
+// appsettings.json
+{
+  "QueueX": {
+    "RabbitMQ": { "ConnectionString": "amqp://guest:guest@localhost:5672/" }
+  }
+}
+```
+
+Também dá para configurar em código com `UseRabbitMq(o => o.Host = "...")` ou passar uma URI AMQP com `UseRabbitMq("amqp://...")`. As opções são validadas na inicialização, então uma configuração errada falha logo, com uma mensagem legível.
 
 ### Mensagens
 
@@ -47,20 +53,27 @@ public sealed record PedidoCriado(Guid PedidoId, string Cliente, decimal Total);
 ### Consumers
 
 ```csharp
-public sealed class PedidoCriadoConsumer(AppDbContext db) : IMessageConsumer<PedidoCriado>
+public sealed class PedidoCriadoConsumer(AppDbContext db, MessageContext context) : IMessageConsumer<PedidoCriado>
 {
     public async ValueTask HandleAsync(PedidoCriado message, CancellationToken cancellationToken)
     {
+        if (await db.MensagensProcessadas.AnyAsync(m => m.Id == context.MessageId, cancellationToken))
+        {
+            return; // já tratada: entrega at-least-once significa que duplicatas são possíveis
+        }
+
         db.Pedidos.Add(new Pedido(message.PedidoId, message.Total));
+        db.MensagensProcessadas.Add(new MensagemProcessada(context.MessageId!));
         await db.SaveChangesAsync(cancellationToken);
     }
 }
 ```
 
-- O consumer é resolvido num **novo escopo de DI a cada mensagem**, então serviços scoped como `DbContext` funcionam.
+- O consumer é resolvido num **novo escopo de DI a cada tentativa**, então serviços scoped como `DbContext` funcionam e começam limpos a cada retentativa.
 - Retornar normalmente **confirma (ack)** a mensagem. Lançar exceção aciona a política de retentativa (veja abaixo).
 - O `CancellationToken` é sinalizado quando a aplicação está desligando. Repasse-o.
-- O mesmo consumer pode ser registrado em várias filas, e vários consumers podem tratar o mesmo tipo de mensagem.
+- Injete `MessageContext` para ter `MessageId`, `CorrelationId`, `Headers`, `SentAt`, `Redelivered` e a tentativa atual (`Attempt`).
+- Registre consumers no `AddQueueX` ou, a partir de outros módulos, com `services.AddQueueConsumer<TConsumer, TMessage>("fila")`. O mesmo consumer pode atender várias filas, e vários consumers podem tratar o mesmo tipo de mensagem.
 
 ### Publicando
 
@@ -74,7 +87,18 @@ public sealed class Checkout(IMessagePublisher publisher)
 }
 ```
 
-Quando o `PublishAsync` termina, o broker já confirmou que armazenou a mensagem. A fila de destino é declarada no primeiro uso, então uma mensagem publicada antes de algum consumer subir não se perde.
+Quando o `PublishAsync` termina, o broker já confirmou que armazenou a mensagem. A fila de destino é declarada no primeiro uso, então uma mensagem publicada antes de algum consumer subir não se perde. Toda mensagem recebe um `MessageId` (GUID versão 7), a menos que você informe um.
+
+Para anexar metadados, use `PublishProperties`:
+
+```csharp
+await publisher.PublishAsync(pedido, "pedidos", new PublishProperties
+{
+    MessageId = $"pedido-{pedido.PedidoId}",        // id estável: permite ao consumer descartar duplicatas
+    CorrelationId = httpContext.TraceIdentifier,
+    Headers = new Dictionary<string, string> { ["tenant"] = "acme" },
+}, ct);
+```
 
 Para enviar muitas mensagens, use `PublishBatchAsync`. Ele envia em pipeline e aguarda as confirmações em blocos, o que é cerca de 20× mais rápido que fazer `await PublishAsync` num loop:
 
@@ -107,7 +131,7 @@ Mensagens na DLQ mantêm corpo e propriedades originais, mais estes headers:
 ### Opções do consumer
 
 ```csharp
-builder.Services.AddQueueConsumer<PedidoCriadoConsumer, PedidoCriado>("pedidos", consumer =>
+queuex.AddConsumer<PedidoCriadoConsumer, PedidoCriado>("pedidos", consumer =>
 {
     consumer.Concurrency = 8;        // mensagens processadas em paralelo
     consumer.PrefetchCount = 32;     // mensagens sem ack em buffer por worker
@@ -127,41 +151,78 @@ builder.Services.AddQueueConsumer<PedidoCriadoConsumer, PedidoCriado>("pedidos",
 
 ### Opções de conexão
 
+`RabbitMqOptions`, que pode ser lida da seção `QueueX:RabbitMQ` da configuração:
+
 | Opção | Padrão | Descrição |
 |---|---|---|
+| `ConnectionString` | — | URI AMQP (`amqp://usuario:senha@host:5672/vhost`, `amqps://` para TLS). Sobrepõe as cinco opções abaixo |
 | `Host` / `Port` | `localhost` / `5672` | Endereço do broker |
 | `User` / `Password` | `guest` / `guest` | Credenciais |
-| `VirtualHost` | `/` | Virtual host do RabbitMQ |
+| `VirtualHost` | `/` | Virtual host |
 | `ClientName` | nome do assembly de entrada | Nome da conexão no painel |
 | `ConnectionRetryCount` | `5` | Retentativas de conexão na inicialização (backoff exponencial). Depois disso, vale a recuperação automática |
 | `PublisherChannelPoolSize` | nº de CPUs (mín. 4) | Channels mantidos abertos para publicar |
 | `PublisherConfirms` | `true` | Aguarda confirmação do broker. Desligue para throughput máximo quando alguma perda eventual for aceitável |
-| `JsonSerializerOptions` | padrão | Configuração da serialização |
 
-## Native AOT e trimming
+## Serialização
 
-As bibliotecas são marcadas como compatíveis com AOT. Num app AOT, forneça um contexto gerado por source generator:
+O padrão é System.Text.Json. Para personalizar:
+
+```csharp
+builder.Services.AddQueueX(queuex => queuex
+    .UseRabbitMq(...)
+    .UseSystemTextJson(json => json.PropertyNamingPolicy = JsonNamingPolicy.CamelCase));
+```
+
+Também dá para usar qualquer formato (MessagePack, Protobuf, ...): implemente `IMessageSerializer` e chame `UseSerializer(...)`. Um payload que o serializer não consegue ler vai para a DLQ sem retentativas.
+
+### Native AOT e trimming
+
+As bibliotecas são marcadas como compatíveis com AOT, inclusive o binding de configuração. Num app AOT, forneça um contexto gerado por source generator:
 
 ```csharp
 [JsonSerializable(typeof(PedidoCriado))]
 internal partial class AppJsonContext : JsonSerializerContext;
 
-builder.Services.AddQueueX(options =>
-{
-    options.JsonSerializerOptions = new JsonSerializerOptions { TypeInfoResolver = AppJsonContext.Default };
-});
+queuex.UseSystemTextJson(json => json.TypeInfoResolver = AppJsonContext.Default);
 ```
+
+## Observabilidade
+
+O QueueX emite traces e métricas OpenTelemetry seguindo as convenções semânticas de mensageria:
+
+```csharp
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddSource(QueueXDiagnostics.ActivitySourceName))
+    .WithMetrics(m => m.AddMeter(QueueXDiagnostics.MeterName));
+```
+
+- **Traces:** um span `send {fila}` por publicação e um `process {fila}` por tentativa do handler. O contexto do trace viaja nos headers da mensagem, então a requisição, as mensagens que ela publica e o processamento delas aparecem num único trace. Adicione as sources `RabbitMQ.Client.*` para ter também os spans do transporte.
+- **Métricas:**
+  - `messaging.client.sent.messages`
+  - `messaging.client.operation.duration`
+  - `messaging.client.consumed.messages`
+  - `messaging.process.duration`
+  - `queuex.consumer.retries`
+  - `queuex.consumer.rejected_messages` (mensagens que foram para a DLQ ou foram descartadas)
+
+  Todas trazem o destino como tag e, em caso de falha, o `error.type`.
+- **Logs:** estruturados, via `ILogger`.
+- **Health check:**
+  ```csharp
+  builder.Services.AddHealthChecks().AddCheck<RabbitMqHealthCheck>("rabbitmq");
+  ```
 
 ## Performance
 
-Custo por mensagem publicada num RabbitMQ 4.2 local (Apple M4, .NET 10, payload de ~300 bytes, fila durável, mensagens persistentes). Rode `benchmarks/QueueX.Benchmarks` no seu hardware: os números absolutos variam bastante.
+Custo por mensagem publicada num RabbitMQ 4.2 local (Apple M4, .NET 10, payload de ~300 bytes, fila durável, mensagens persistentes, message id e timestamp em toda mensagem). Rode `benchmarks/QueueX.Benchmarks` no seu hardware: os números absolutos variam bastante.
 
 | Cenário | QueueX 3.x | QueueX 4 | |
 |---|---|---|---|
-| 1 chamador, com confirmação | 317 µs (sem confirmação) | **288 µs** | mais seguro, 9% mais rápido, −88% de alocação |
-| 16 chamadores, com confirmação | 178 µs (sem confirmação) | **68 µs** | 2,6× |
-| `PublishBatchAsync`, com confirmação | — | **12,9 µs** | ~77 mil msg/s |
-| Confirms desligados | — | **7,3 µs** | ~137 mil msg/s |
+| 1 chamador, com confirmação | 310 µs (sem confirmação) | **272 µs** | mais seguro, 12% mais rápido, −85% de alocação |
+| 16 chamadores, com confirmação | 153 µs (sem confirmação) | **68 µs** | 2,2× |
+| `PublishBatchAsync`, com confirmação | — | **14,5 µs** | ~69 mil msg/s |
+| Confirms desligados | — | **5,0 µs** | ~200 mil msg/s |
 
 De onde vem o ganho:
 - Os channels ficam num pool, em vez de serem abertos e fechados a cada mensagem.

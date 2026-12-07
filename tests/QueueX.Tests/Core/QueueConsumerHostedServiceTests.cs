@@ -12,6 +12,7 @@ public class QueueConsumerHostedServiceTests
     public async Task Each_message_is_handled_in_its_own_scope()
     {
         var services = new ServiceCollection();
+        services.AddScoped<MessageContextAccessor>();
         services.AddScoped<ScopedDependency>();
         services.AddScoped<RecordingConsumer>();
         services.AddSingleton(new List<RecordingConsumer>());
@@ -20,8 +21,8 @@ public class QueueConsumerHostedServiceTests
         var hostedService = new QueueConsumerHostedService<RecordingConsumer, TestMessage>(
             Mock.Of<IQueueProvider>(), provider.GetRequiredService<IServiceScopeFactory>(), "queue", new ConsumerOptions());
 
-        await hostedService.HandleAsync(new TestMessage("1"), TestContext.Current.CancellationToken);
-        await hostedService.HandleAsync(new TestMessage("2"), TestContext.Current.CancellationToken);
+        await hostedService.HandleAsync(new TestMessage("1"), Context(), TestContext.Current.CancellationToken);
+        await hostedService.HandleAsync(new TestMessage("2"), Context(), TestContext.Current.CancellationToken);
 
         var handled = provider.GetRequiredService<List<RecordingConsumer>>();
         Assert.Equal(2, handled.Count);
@@ -58,6 +59,35 @@ public class QueueConsumerHostedServiceTests
 
         await hostedService.StopAsync(TestContext.Current.CancellationToken);
         await hostedService.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Message_context_is_injectable_into_the_consumer()
+    {
+        var services = new ServiceCollection();
+        services.AddScoped<MessageContextAccessor>();
+        services.AddScoped(sp => sp.GetRequiredService<MessageContextAccessor>().Context!);
+        services.AddScoped<ContextCapturingConsumer>();
+        services.AddSingleton(new List<MessageContext>());
+        await using var provider = services.BuildServiceProvider();
+        var hostedService = new QueueConsumerHostedService<ContextCapturingConsumer, TestMessage>(
+            Mock.Of<IQueueProvider>(), provider.GetRequiredService<IServiceScopeFactory>(), "orders", new ConsumerOptions());
+        var context = Context() with { MessageId = "m-1", CorrelationId = "c-1", Attempt = 2 };
+
+        await hostedService.HandleAsync(new TestMessage("x"), context, TestContext.Current.CancellationToken);
+
+        Assert.Same(context, Assert.Single(provider.GetRequiredService<List<MessageContext>>()));
+    }
+
+    private static MessageContext Context() => new() { Destination = "orders" };
+
+    public sealed class ContextCapturingConsumer(MessageContext context, List<MessageContext> seen) : IMessageConsumer<TestMessage>
+    {
+        public ValueTask HandleAsync(TestMessage message, CancellationToken cancellationToken)
+        {
+            seen.Add(context);
+            return ValueTask.CompletedTask;
+        }
     }
 
     public sealed class ScopedDependency : IDisposable

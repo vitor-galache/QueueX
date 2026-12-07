@@ -13,11 +13,22 @@ public interface IMessagePublisher
     /// <param name="message">Message payload.</param>
     /// <param name="destination">Queue or topic name.</param>
     /// <param name="cancellationToken">Cancels the publish.</param>
-    ValueTask PublishAsync<TMessage>(TMessage message, string destination, CancellationToken cancellationToken = default);
+    ValueTask PublishAsync<TMessage>(TMessage message, string destination, CancellationToken cancellationToken = default) =>
+        PublishAsync(message, destination, properties: null, cancellationToken);
+
+    /// <summary>
+    /// Publishes a message with metadata (message id, correlation id, headers).
+    /// </summary>
+    /// <typeparam name="TMessage">Message type.</typeparam>
+    /// <param name="message">Message payload.</param>
+    /// <param name="destination">Queue or topic name.</param>
+    /// <param name="properties">Message metadata; <see langword="null"/> uses defaults.</param>
+    /// <param name="cancellationToken">Cancels the publish.</param>
+    ValueTask PublishAsync<TMessage>(TMessage message, string destination, PublishProperties? properties, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Publishes several messages to the same destination, pipelining them instead of waiting for each
-    /// confirmation in turn. Much faster than calling <see cref="PublishAsync{TMessage}"/> in a loop.
+    /// confirmation in turn. Much faster than calling <c>PublishAsync</c> in a loop.
     /// </summary>
     /// <typeparam name="TMessage">Message type.</typeparam>
     /// <param name="messages">Messages to publish, in order.</param>

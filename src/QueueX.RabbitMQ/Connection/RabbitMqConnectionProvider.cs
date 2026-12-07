@@ -1,6 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging;
-using QueueX.Configuration;
+using QueueX.RabbitMQ.Configuration;
 using QueueX.RabbitMQ.Diagnostics;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -15,13 +15,13 @@ internal sealed class RabbitMqConnectionProvider : IAsyncDisposable
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(30);
 
     private readonly IConnectionFactory _factory;
-    private readonly QueueOptions _options;
+    private readonly RabbitMqOptions _options;
     private readonly ILogger _logger;
     private readonly SemaphoreSlim _lock = new(1, 1);
     private IConnection? _connection;
     private bool _disposed;
 
-    public RabbitMqConnectionProvider(QueueOptions options, ILogger<RabbitMqConnectionProvider> logger, IConnectionFactory? factory = null)
+    public RabbitMqConnectionProvider(RabbitMqOptions options, ILogger<RabbitMqConnectionProvider> logger, IConnectionFactory? factory = null)
     {
         _options = options;
         _logger = logger;
@@ -31,17 +31,30 @@ internal sealed class RabbitMqConnectionProvider : IAsyncDisposable
     /// <summary>Delay before the first reconnection attempt; doubles on every attempt. Overridable for tests.</summary>
     internal TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
 
-    internal static ConnectionFactory CreateFactory(QueueOptions options) => new()
+    internal static ConnectionFactory CreateFactory(RabbitMqOptions options)
     {
-        HostName = options.Host,
-        Port = options.Port > 0 ? options.Port : AmqpTcpEndpoint.UseDefaultPort,
-        UserName = string.IsNullOrEmpty(options.User) ? ConnectionFactory.DefaultUser : options.User,
-        Password = string.IsNullOrEmpty(options.Password) ? ConnectionFactory.DefaultPass : options.Password,
-        VirtualHost = options.VirtualHost,
-        ClientProvidedName = options.ClientName ?? Assembly.GetEntryAssembly()?.GetName().Name ?? "QueueX",
-        AutomaticRecoveryEnabled = true,
-        TopologyRecoveryEnabled = true,
-    };
+        var factory = new ConnectionFactory
+        {
+            ClientProvidedName = options.ClientName ?? Assembly.GetEntryAssembly()?.GetName().Name ?? "QueueX",
+            AutomaticRecoveryEnabled = true,
+            TopologyRecoveryEnabled = true,
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.ConnectionString))
+        {
+            factory.Uri = new Uri(options.ConnectionString);
+        }
+        else
+        {
+            factory.HostName = options.Host;
+            factory.Port = options.Port;
+            factory.UserName = options.User;
+            factory.Password = options.Password;
+            factory.VirtualHost = options.VirtualHost;
+        }
+
+        return factory;
+    }
 
     public async ValueTask<IConnection> GetConnectionAsync(CancellationToken cancellationToken)
     {

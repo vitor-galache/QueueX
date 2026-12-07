@@ -12,7 +12,13 @@ public sealed class OrderGenerator(IMessagePublisher publisher) : BackgroundServ
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             var order = new OrderPlaced(Guid.NewGuid(), "Ada Lovelace", Random.Shared.Next(10, 500));
-            await publisher.PublishAsync(order, "orders", stoppingToken);
+
+            // Metadata is optional; a message id is generated when none is given.
+            await publisher.PublishAsync(order, "orders", new PublishProperties
+            {
+                CorrelationId = order.OrderId.ToString(),
+                Headers = new Dictionary<string, string> { ["source"] = "order-generator" },
+            }, stoppingToken);
         }
     }
 }
