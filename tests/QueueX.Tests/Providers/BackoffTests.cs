@@ -1,6 +1,6 @@
-using QueueX.RabbitMQ.Diagnostics;
+using QueueX.Providers;
 
-namespace QueueX.Tests.RabbitMq;
+namespace QueueX.Tests.Providers;
 
 public class BackoffTests
 {

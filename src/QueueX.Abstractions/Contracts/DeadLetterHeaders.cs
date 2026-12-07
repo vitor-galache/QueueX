@@ -1,6 +1,6 @@
-namespace QueueX.RabbitMQ.Consumer;
+namespace QueueX.Contracts;
 
-/// <summary>Headers added to messages moved to a dead-letter queue.</summary>
+/// <summary>Headers QueueX adds to messages moved to a dead-letter queue (all providers).</summary>
 public static class DeadLetterHeaders
 {
     /// <summary>Queue the message was originally consumed from.</summary>

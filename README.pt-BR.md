@@ -9,6 +9,7 @@
 | Pacote | Descrição |
 |---|---|
 | `QueueX.RabbitMQ` | Provider RabbitMQ: é este que você instala |
+| `QueueX.InMemory` | Provider em processo, sem broker: para testes, desenvolvimento local e apps de um processo só |
 | `QueueX` | Integração com hosting e injeção de dependência (instalado automaticamente) |
 | `QueueX.Abstractions` | Só as interfaces, sem dependências, para bibliotecas que apenas publicam ou consomem |
 
@@ -212,6 +213,30 @@ builder.Services.AddOpenTelemetry()
   ```csharp
   builder.Services.AddHealthChecks().AddCheck<RabbitMqHealthCheck>("rabbitmq");
   ```
+
+## Provider in-memory
+
+O `QueueX.InMemory` roda o mesmo pipeline sem broker. Retentativas, dead-letter, concorrência, desligamento gracioso, `MessageContext` e tracing se comportam exatamente como no RabbitMQ, porque todos os providers compartilham o mesmo motor de entrega. As mensagens continuam sendo serializadas, então problemas de serialização aparecem.
+
+```csharp
+builder.Services.AddQueueX(queuex => queuex
+    .UseInMemory()
+    .AddConsumer<PedidoCriadoConsumer, PedidoCriado>("pedidos"));
+```
+
+Ele serve bem para testes de integração:
+
+```csharp
+await publisher.PublishAsync(new PedidoCriado(id, "Ada", 42m), "pedidos");
+
+var broker = host.Services.GetRequiredService<InMemoryBroker>();
+await broker.WaitUntilIdleAsync();                    // todas as mensagens tratadas (inclusive retentativas)
+
+Assert.Equal(0, broker.GetMessageCount("pedidos.dlq"));
+var falhas = broker.Drain("pedidos.dlq");             // inspeciona mensagens da DLQ e seus headers
+```
+
+As mensagens ficam na memória do processo: não são persistidas nem compartilhadas entre processos. Em produção, use um provider com broker, a menos que perder mensagens em andamento num restart seja aceitável.
 
 ## Performance
 

@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging;
+using QueueX.Providers;
 using QueueX.RabbitMQ.Configuration;
 using QueueX.RabbitMQ.Diagnostics;
 using RabbitMQ.Client;

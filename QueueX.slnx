@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/QueueX.Abstractions/QueueX.Abstractions.csproj" />
     <Project Path="src/QueueX/QueueX.csproj" />
+    <Project Path="src/QueueX.InMemory/QueueX.InMemory.csproj" />
     <Project Path="src/QueueX.RabbitMQ/QueueX.RabbitMQ.csproj" />
   </Folder>
   <Folder Name="/tests/">
