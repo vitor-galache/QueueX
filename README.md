@@ -1,92 +1,191 @@
 # QueueX
-<img src="assets/icon.png" alt="QueueX" width="160" />
 
-Pacote com intuito de simplificar a integração de serviços de mensageria (RabbitMQ, Kafka) com ecossistema .NET.
+<img src="assets/icon.png" alt="QueueX" width="140" align="right" />
 
-## Introdução
+**Lightweight, high-performance messaging for .NET.** Publish and consume typed messages with a minimal API and production-safe defaults: manual acknowledgements, retries, dead-lettering, graceful shutdown and publisher confirms.
 
-### Pré-requisitos
-- .NET 10 ou superior
+[![CI](https://github.com/vitor-galache/QueueX/actions/workflows/ci.yml/badge.svg)](https://github.com/vitor-galache/QueueX/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/v/QueueX.RabbitMQ.svg)](https://www.nuget.org/packages/QueueX.RabbitMQ)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-### Instalação
+🇧🇷 [Leia em português](README.pt-BR.md)
 
-Para utilizar o RabbitMQ como provedor:
-1. Abra o Package Manager Console no Visual Studio e execute o comando `Install-Package QueueX.RabbitMQ`
-2. Via CLI execute: `dotnet add package QueueX.RabbitMQ`
+| Package | Description |
+|---|---|
+| `QueueX.RabbitMQ` | RabbitMQ provider: install this one |
+| `QueueX` | Hosting and dependency-injection integration (installed automatically) |
+| `QueueX.Abstractions` | Interfaces only, for libraries that just publish or consume |
 
-Nota: O pacote `QueueX` core será instalado automaticamente como dependência.
+Requires **.NET 10**.
 
-## Exemplo de Uso
+## Quick start
 
-### Configuração
-Adicione a configuração Program.cs do seu serviço para registrar o QueueX e os seus consumidores personalizados:
+```bash
+dotnet add package QueueX.RabbitMQ
+docker compose up -d   # local RabbitMQ, management UI on http://localhost:15672
+```
 
 ```csharp
-// Program.cs
-
 var builder = Host.CreateApplicationBuilder(args);
 
-// Configuração do QueueX com RabbitMQ
-// Nota: Certifique-se de ter o pacote QueueX.RabbitMQ instalado
 builder.Services.AddQueueX(options =>
 {
     options.Host = "localhost";
     options.User = "guest";
     options.Password = "guest";
-    options.Port = 5672;
 });
 
-// Registro do consumidor
-builder.Services.AddQueueConsumer<MyConsumer, MyMessage>("queue-test");
+builder.Services.AddQueueConsumer<OrderPlacedConsumer, OrderPlaced>("orders");
+
+await builder.Build().RunAsync();
 ```
-Integração disponível apenas para RabbitMQ atualmente.
 
 ### Messages
-As mensagens serão as classes que irão ser desserializadas ao consumir a mensagem no seu Background Service, cada mensagem deve ter apenas um consumidor registrado para ela.
 
+Any type `System.Text.Json` can serialize:
 
 ```csharp
-public class MyMessage
-{
-    public string Content = "Olá";
-}
+public sealed record OrderPlaced(Guid OrderId, string Customer, decimal Total);
 ```
-
 
 ### Consumers
-Os consumidores devem implementar a interface IMessageConsumer, que possuí um método HandleAsync que irá indicar como a mensagem será processada ao ser consumida.
-```csharp
 
-public class MyConsumer : IMessageConsumer<MyMessage>
+```csharp
+public sealed class OrderPlacedConsumer(AppDbContext db) : IMessageConsumer<OrderPlaced>
 {
-    public async ValueTask HandleAsync(MyMessage message)
+    public async ValueTask HandleAsync(OrderPlaced message, CancellationToken cancellationToken)
     {
-        Console.WriteLine($"Received message: {message.Content}");
-        Task.Delay(5000).Wait();
-        await Task.CompletedTask;
+        db.Orders.Add(new Order(message.OrderId, message.Total));
+        await db.SaveChangesAsync(cancellationToken);
     }
 }
 ```
 
+- A consumer is resolved from a **new DI scope for every message**, so scoped services such as a `DbContext` work.
+- Returning normally **acknowledges** the message. Throwing triggers the retry policy (see below).
+- The `CancellationToken` is signalled when the application shuts down. Pass it on.
+- The same consumer can be registered for several queues, and several consumers can handle the same message type.
 
-### Publishers
-Para publicar mensagens, basta injetar a interface IMessagePublisher no seu serviço. 
+### Publishing
 
-Exemplo de um BackgroundService que publica mensagens periodicamente:
+Inject `IMessagePublisher` (a thread-safe singleton):
 
 ```csharp
-
-public class Worker : BackgroundService
+public sealed class Checkout(IMessagePublisher publisher)
 {
-    private readonly IMessagePublisher _publisher;
-    public Worker(IMessagePublisher publisher) => _publisher = publisher;
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        // Publica uma mensagem do tipo MyMessage na fila "queue-test"
-        await _publisher.PublishAsync(new MyMessage { Content = "Olá!" }, "queue-test");
-    }
+    public ValueTask PlaceAsync(OrderPlaced order, CancellationToken ct) =>
+        publisher.PublishAsync(order, "orders", ct);
 }
+```
 
+When `PublishAsync` completes, the broker has confirmed it stored the message. The destination queue is declared on first use, so a message published before any consumer starts is not lost.
+
+To send many messages, use `PublishBatchAsync`. It pipelines publishes and waits for confirmations in blocks, which is roughly 20× faster than awaiting `PublishAsync` in a loop:
+
+```csharp
+await publisher.PublishBatchAsync(orders, "orders", ct);
 ```
+
+## Reliability
+
+QueueX delivers **at least once**. Make handlers idempotent.
+
+| Situation | What happens |
+|---|---|
+| Handler succeeds | Message is acknowledged |
+| Handler throws | Retried in-process with exponential backoff (`RetryDelay`, ×2 per attempt) up to `MaxRetryAttempts` |
+| Retries exhausted | Moved to `{queue}.dlq` with diagnostic headers, then acknowledged |
+| Payload cannot be deserialized | Moved to the DLQ immediately, without retries |
+| App shutting down | Deliveries stop and in-flight messages finish. If the host shutdown timeout expires, handlers are cancelled and their messages are requeued |
+| Process crash or connection loss | Unacknowledged messages are redelivered by the broker |
+
+Dead-lettered messages keep their original body and properties, plus these headers:
+
+| Header | Content |
+|---|---|
+| `x-queuex-original-queue` | Queue the message came from |
+| `x-queuex-exception-type` | Exception type name |
+| `x-queuex-exception-message` | Exception message (truncated to 1 KB) |
+| `x-queuex-failed-at` | Unix time in milliseconds |
+
+### Consumer options
+
+```csharp
+builder.Services.AddQueueConsumer<OrderPlacedConsumer, OrderPlaced>("orders", consumer =>
+{
+    consumer.Concurrency = 8;        // messages processed in parallel
+    consumer.PrefetchCount = 32;     // unacked messages buffered per worker
+    consumer.MaxRetryAttempts = 5;
+    consumer.RetryDelay = TimeSpan.FromSeconds(1);
+});
 ```
+
+| Option | Default | Description |
+|---|---|---|
+| `Concurrency` | `1` | Parallel workers (one channel each). Ordering is only guaranteed with `1` |
+| `PrefetchCount` | `16` | Broker-side buffer per worker |
+| `MaxRetryAttempts` | `3` | In-process retries before dead-lettering |
+| `RetryDelay` | `200 ms` | First retry delay; doubles each attempt (capped at 1 min) |
+| `DeadLetterEnabled` | `true` | When `false`, failed messages are rejected without requeue, so a broker-side dead-letter exchange applies |
+| `DeadLetterQueueSuffix` | `.dlq` | Dead-letter queue name suffix |
+
+### Connection options
+
+| Option | Default | Description |
+|---|---|---|
+| `Host` / `Port` | `localhost` / `5672` | Broker address |
+| `User` / `Password` | `guest` / `guest` | Credentials |
+| `VirtualHost` | `/` | RabbitMQ virtual host |
+| `ClientName` | entry assembly name | Connection name shown in the management UI |
+| `ConnectionRetryCount` | `5` | Start-up connection retries (exponential backoff). After that, automatic recovery takes over |
+| `PublisherChannelPoolSize` | CPU count (min 4) | Channels kept open for publishing |
+| `PublisherConfirms` | `true` | Wait for broker confirmation. Disable for maximum throughput when occasional loss is acceptable |
+| `JsonSerializerOptions` | defaults | Payload serialization settings |
+
+## Native AOT and trimming
+
+The libraries are annotated as AOT-compatible. In an AOT app, supply a source-generated context:
+
+```csharp
+[JsonSerializable(typeof(OrderPlaced))]
+internal partial class AppJsonContext : JsonSerializerContext;
+
+builder.Services.AddQueueX(options =>
+{
+    options.JsonSerializerOptions = new JsonSerializerOptions { TypeInfoResolver = AppJsonContext.Default };
+});
+```
+
+## Performance
+
+Publish cost per message against a local RabbitMQ 4.2 broker (Apple M4, .NET 10, ~300-byte payload, durable queue, persistent messages). Run `benchmarks/QueueX.Benchmarks` on your own hardware: absolute numbers vary a lot.
+
+| Scenario | QueueX 3.x | QueueX 4 | |
+|---|---|---|---|
+| 1 caller, broker-confirmed | 317 µs (unconfirmed) | **288 µs** | safer, 9% faster, −88% allocations |
+| 16 concurrent callers, confirmed | 178 µs (unconfirmed) | **68 µs** | 2.6× |
+| `PublishBatchAsync`, confirmed | — | **12.9 µs** | ~77k msg/s |
+| Confirms disabled | — | **7.3 µs** | ~137k msg/s |
+
+Where it comes from:
+- Channels are pooled instead of opened and closed per message.
+- Payloads are serialized straight into pooled buffers that are handed to the client without copying.
+- Batches are pipelined.
+- Consumers deserialize directly from the delivery buffer.
+
+## Development
+
+```bash
+docker compose up -d                                   # broker for the sample and benchmarks
+dotnet test --solution QueueX.slnx                     # unit + integration tests (integration uses Testcontainers, needs Docker)
+dotnet run --project samples/QueueX.Examples
+dotnet run -c Release --project benchmarks/QueueX.Benchmarks -- --filter '*'
+```
+
+Layout: `src/` (packages), `tests/` (unit and integration), `samples/`, `benchmarks/`.
+
+Upgrading from 3.x? See the [changelog](CHANGELOG.md#migrating-from-3x).
+
+## License
+
+[MIT](LICENSE)

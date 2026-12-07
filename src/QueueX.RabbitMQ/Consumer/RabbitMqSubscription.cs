@@ -4,6 +4,7 @@ using QueueX.Configuration;
 using QueueX.Contracts;
 using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Diagnostics;
+using QueueX.RabbitMQ.Serialization;
 using QueueX.RabbitMQ.Topology;
 using RabbitMQ.Client;
 
@@ -26,7 +27,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
     private readonly string _deadLetterQueue;
     private readonly MessageHandler<TMessage> _handler;
     private readonly ConsumerOptions _options;
-    private readonly JsonSerializerOptions _serializerOptions;
+    private readonly JsonMessageSerializer _serializer;
     private readonly ILogger _logger;
 
     private readonly List<(IChannel Channel, string ConsumerTag)> _consumers = [];
@@ -41,7 +42,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         string queue,
         MessageHandler<TMessage> handler,
         ConsumerOptions options,
-        JsonSerializerOptions serializerOptions,
+        JsonMessageSerializer serializer,
         ILogger logger)
     {
         _connections = connections;
@@ -49,7 +50,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         _deadLetterQueue = queue + options.DeadLetterQueueSuffix;
         _handler = handler;
         _options = options;
-        _serializerOptions = serializerOptions;
+        _serializer = serializer;
         _logger = logger;
     }
 
@@ -194,7 +195,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         TMessage? message;
         try
         {
-            message = JsonSerializer.Deserialize<TMessage>(body.Span, _serializerOptions);
+            message = _serializer.Deserialize<TMessage>(body.Span);
         }
         catch (JsonException ex)
         {

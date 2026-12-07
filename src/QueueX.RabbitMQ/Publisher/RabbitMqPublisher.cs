@@ -1,56 +1,207 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
 using QueueX.Configuration;
 using QueueX.Contracts;
 using QueueX.RabbitMQ.Connection;
+using QueueX.RabbitMQ.Serialization;
 using QueueX.RabbitMQ.Topology;
 using RabbitMQ.Client;
 
 namespace QueueX.RabbitMQ.Publisher;
 
-internal sealed class RabbitMqPublisher : IMessagePublisher
+/// <summary>
+/// Thread-safe publisher backed by a bounded pool of channels. Each publish leases a channel exclusively,
+/// so channels are never shared between concurrent callers, and channels are reused instead of being
+/// opened and closed per message.
+/// </summary>
+internal sealed class RabbitMqPublisher : IMessagePublisher, IAsyncDisposable
 {
-    private static readonly CreateChannelOptions ChannelOptions = new(
-        publisherConfirmationsEnabled: true,
-        publisherConfirmationTrackingEnabled: true);
+    /// <summary>Upper bound of unconfirmed messages per batch chunk.</summary>
+    internal const int BatchWindow = 256;
+
+    private static readonly BasicProperties Properties = new()
+    {
+        Persistent = true,
+        ContentType = JsonMessageSerializer.ContentType,
+    };
 
     private readonly RabbitMqConnectionProvider _connections;
-    private readonly JsonSerializerOptions _serializerOptions;
+    private readonly JsonMessageSerializer _serializer;
+    private readonly CreateChannelOptions _channelOptions;
+    private readonly bool _mandatory;
+    private readonly SemaphoreSlim _slots;
+    private readonly ConcurrentQueue<IChannel> _idle = new();
     private readonly ConcurrentDictionary<string, bool> _declaredQueues = new(StringComparer.Ordinal);
+    private int _disposed;
 
-    public RabbitMqPublisher(RabbitMqConnectionProvider connections, QueueOptions options)
+    public RabbitMqPublisher(RabbitMqConnectionProvider connections, QueueOptions options, JsonMessageSerializer serializer)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(options.PublisherChannelPoolSize, 1, nameof(options.PublisherChannelPoolSize));
+
         _connections = connections;
-        _serializerOptions = options.JsonSerializerOptions;
+        _serializer = serializer;
+        _channelOptions = new CreateChannelOptions(
+            publisherConfirmationsEnabled: options.PublisherConfirms,
+            publisherConfirmationTrackingEnabled: options.PublisherConfirms);
+
+        // Unroutable messages can only be reported back to the caller when confirmations are tracked.
+        _mandatory = options.PublisherConfirms;
+        _slots = new SemaphoreSlim(options.PublisherChannelPoolSize, options.PublisherChannelPoolSize);
     }
 
-    public async ValueTask PublishAsync<TMessage>(TMessage message, string destination, CancellationToken cancellationToken = default)
+    public ValueTask PublishAsync<TMessage>(TMessage message, string destination, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
 
-        var body = JsonSerializer.SerializeToUtf8Bytes(message, _serializerOptions);
-        var connection = await _connections.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
+        // Serialize before leasing a channel so the lease is held only for network I/O.
+        var body = _serializer.Serialize(message);
+        return WithChannelAsync(
+            (channel, ct) => SendAsync(channel, destination, body, ct),
+            destination,
+            onNotSent: body.Dispose,
+            cancellationToken);
+    }
 
-        var channel = await connection.CreateChannelAsync(ChannelOptions, cancellationToken).ConfigureAwait(false);
-        await using (channel.ConfigureAwait(false))
-        {
-            // Declaring on first use means messages published before any consumer starts are not dropped.
-            if (!_declaredQueues.ContainsKey(destination))
+    public ValueTask PublishBatchAsync<TMessage>(IEnumerable<TMessage> messages, string destination, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        ArgumentException.ThrowIfNullOrWhiteSpace(destination);
+
+        return WithChannelAsync(
+            async (channel, ct) =>
             {
-                await RabbitMqTopology.DeclareQueueAsync(channel, destination, cancellationToken).ConfigureAwait(false);
-                _declaredQueues.TryAdd(destination, true);
+                // Pipeline up to BatchWindow publishes before awaiting their confirmations.
+                var pending = new List<Task>(BatchWindow);
+                try
+                {
+                    foreach (var message in messages)
+                    {
+                        pending.Add(SendAsync(channel, destination, _serializer.Serialize(message), ct).AsTask());
+                        if (pending.Count == BatchWindow)
+                        {
+                            await Task.WhenAll(pending).ConfigureAwait(false);
+                            pending.Clear();
+                        }
+                    }
+                }
+                catch
+                {
+                    // Observe whatever is still in flight before surfacing the original failure.
+                    await Task.WhenAll(pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    throw;
+                }
+
+                await Task.WhenAll(pending).ConfigureAwait(false);
+            },
+            destination,
+            onNotSent: null,
+            cancellationToken);
+    }
+
+    /// <remarks>Ownership of <paramref name="body"/> passes to the client, which returns it to the pool once written.</remarks>
+    private ValueTask SendAsync(IChannel channel, string destination, PooledBufferWriter body, CancellationToken cancellationToken) =>
+        channel.BasicPublishAsync(string.Empty, destination, _mandatory, Properties, body.WrittenMemory, body, cancellationToken);
+
+    private async ValueTask WithChannelAsync(
+        Func<IChannel, CancellationToken, ValueTask> send,
+        string destination,
+        Action? onNotSent,
+        CancellationToken cancellationToken)
+    {
+        var sent = false;
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+            await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            IChannel? channel = null;
+            try
+            {
+                channel = await RentAsync(cancellationToken).ConfigureAwait(false);
+                await EnsureQueueAsync(channel, destination, cancellationToken).ConfigureAwait(false);
+                sent = true;
+                await send(channel, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (channel is not null)
+                {
+                    await ReturnAsync(channel).ConfigureAwait(false);
+                }
+
+                _slots.Release();
+            }
+        }
+        finally
+        {
+            if (!sent)
+            {
+                onNotSent?.Invoke();
+            }
+        }
+    }
+
+    private async ValueTask<IChannel> RentAsync(CancellationToken cancellationToken)
+    {
+        while (_idle.TryDequeue(out var idle))
+        {
+            if (idle.IsOpen)
+            {
+                return idle;
             }
 
-            var properties = new BasicProperties
-            {
-                Persistent = true,
-                ContentType = "application/json",
-            };
+            await DisposeQuietlyAsync(idle).ConfigureAwait(false);
+        }
 
-            // mandatory + confirmations: an unroutable message throws instead of being silently dropped.
-            await channel
-                .BasicPublishAsync(string.Empty, destination, mandatory: true, properties, body, cancellationToken)
-                .ConfigureAwait(false);
+        var connection = await _connections.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await connection.CreateChannelAsync(_channelOptions, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask ReturnAsync(IChannel channel)
+    {
+        if (channel.IsOpen && Volatile.Read(ref _disposed) == 0)
+        {
+            _idle.Enqueue(channel);
+        }
+        else
+        {
+            await DisposeQuietlyAsync(channel).ConfigureAwait(false);
+        }
+    }
+
+    // Declaring on first use means messages published before any consumer starts are not dropped.
+    private async ValueTask EnsureQueueAsync(IChannel channel, string destination, CancellationToken cancellationToken)
+    {
+        if (_declaredQueues.ContainsKey(destination))
+        {
+            return;
+        }
+
+        await RabbitMqTopology.DeclareQueueAsync(channel, destination, cancellationToken).ConfigureAwait(false);
+        _declaredQueues.TryAdd(destination, true);
+    }
+
+    private static async ValueTask DisposeQuietlyAsync(IChannel channel)
+    {
+        try
+        {
+            await channel.DisposeAsync().ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // A broken channel is being discarded; nothing useful to do with the error.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        while (_idle.TryDequeue(out var channel))
+        {
+            await DisposeQuietlyAsync(channel).ConfigureAwait(false);
         }
     }
 }
