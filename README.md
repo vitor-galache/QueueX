@@ -13,6 +13,7 @@
 | Package | Description |
 |---|---|
 | `QueueX.RabbitMQ` | RabbitMQ provider: install this one |
+| `QueueX.InMemory` | In-process provider, with no broker: for tests, local development and single-process apps |
 | `QueueX` | Hosting and dependency-injection integration (installed automatically) |
 | `QueueX.Abstractions` | Interfaces only, with no dependencies, for libraries that just publish or consume |
 
@@ -216,6 +217,30 @@ builder.Services.AddOpenTelemetry()
   ```csharp
   builder.Services.AddHealthChecks().AddCheck<RabbitMqHealthCheck>("rabbitmq");
   ```
+
+## In-memory provider
+
+`QueueX.InMemory` runs the same pipeline without a broker. Retries, dead-lettering, concurrency, graceful shutdown, `MessageContext` and tracing behave exactly as they do with RabbitMQ, because every provider shares one delivery engine. Messages are still serialized, so serialization bugs show up.
+
+```csharp
+builder.Services.AddQueueX(queuex => queuex
+    .UseInMemory()
+    .AddConsumer<OrderPlacedConsumer, OrderPlaced>("orders"));
+```
+
+It suits integration tests:
+
+```csharp
+await publisher.PublishAsync(new OrderPlaced(id, "Ada", 42m), "orders");
+
+var broker = host.Services.GetRequiredService<InMemoryBroker>();
+await broker.WaitUntilIdleAsync();                    // every message handled (including retries)
+
+Assert.Equal(0, broker.GetMessageCount("orders.dlq"));
+var failed = broker.Drain("orders.dlq");              // inspect dead-lettered messages and their headers
+```
+
+Messages live in process memory: they are not persisted and are not shared between processes. Use a broker provider in production unless losing in-flight messages on restart is acceptable.
 
 ## Performance
 

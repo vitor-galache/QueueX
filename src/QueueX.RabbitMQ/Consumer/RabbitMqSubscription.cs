@@ -3,32 +3,30 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using QueueX.Configuration;
 using QueueX.Contracts;
+using QueueX.Providers;
 using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Diagnostics;
-using QueueX.Serialization;
 using QueueX.RabbitMQ.Topology;
+using QueueX.Serialization;
 using RabbitMQ.Client;
 
 namespace QueueX.RabbitMQ.Consumer;
 
 /// <summary>
-/// Consumes one queue with manual acknowledgements, in-process retries, dead-lettering and graceful shutdown.
-/// Concurrency is achieved with one channel (and one consumer) per unit of concurrency, each processing
+/// Consumes one queue with manual acknowledgements, dead-lettering and graceful shutdown. Retries and the
+/// ack/requeue/reject decision come from the shared <see cref="MessageDispatcher{TMessage}"/>. Concurrency is achieved with one channel (and one consumer) per unit of concurrency, each processing
 /// its deliveries sequentially, so a channel is never used from two threads at once.
 /// </summary>
 internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
 {
-    private const int MaxHeaderMessageLength = 1024;
-    private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan CancelledHandlerGracePeriod = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ChannelCloseTimeout = TimeSpan.FromSeconds(2);
 
     private readonly RabbitMqConnectionProvider _connections;
     private readonly string _queue;
     private readonly string _deadLetterQueue;
-    private readonly MessageHandler<TMessage> _handler;
+    private readonly MessageDispatcher<TMessage> _dispatcher;
     private readonly ConsumerOptions _options;
-    private readonly IMessageSerializer _serializer;
     private readonly ILogger _logger;
 
     private readonly List<(IChannel Channel, string ConsumerTag)> _consumers = [];
@@ -49,9 +47,8 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         _connections = connections;
         _queue = queue;
         _deadLetterQueue = queue + options.DeadLetterQueueSuffix;
-        _handler = handler;
+        _dispatcher = new MessageDispatcher<TMessage>("rabbitmq", queue, handler, options, serializer, logger);
         _options = options;
-        _serializer = serializer;
         _logger = logger;
     }
 
@@ -193,68 +190,18 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
 
     private async Task ProcessCoreAsync(IChannel channel, ulong deliveryTag, bool redelivered, IReadOnlyBasicProperties properties, ReadOnlyMemory<byte> body)
     {
-        TMessage? message;
-        try
+        var result = await _dispatcher.DispatchAsync(body, CreateContext(properties, redelivered), _stopping.Token).ConfigureAwait(false);
+        switch (result.Outcome)
         {
-            message = _serializer.Deserialize<TMessage>(body.Span);
-        }
-        catch (Exception ex)
-        {
-            Log.DeserializationFailed(_logger, ex, _queue, typeof(TMessage).Name);
-            await RejectAsync(channel, deliveryTag, properties, body, ex).ConfigureAwait(false);
-            return;
-        }
-
-        if (message is null)
-        {
-            Log.DeserializationFailed(_logger, null, _queue, typeof(TMessage).Name);
-            await RejectAsync(channel, deliveryTag, properties, body, null).ConfigureAwait(false);
-            return;
-        }
-
-        var context = CreateContext(properties, redelivered);
-        for (var attempt = 0; ; attempt++)
-        {
-            Exception? failure = null;
-            try
-            {
-                var attemptContext = attempt == 0 ? context : context with { Attempt = attempt + 1 };
-                await _handler(message, attemptContext, _stopping.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
-            {
-                await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: true).ConfigureAwait(false);
-                return;
-            }
-            catch (Exception ex)
-            {
-                failure = ex;
-            }
-
-            if (failure is null)
-            {
+            case DeliveryOutcome.Acknowledge:
                 await channel.BasicAckAsync(deliveryTag, multiple: false).ConfigureAwait(false);
-                return;
-            }
-
-            if (attempt >= _options.MaxRetryAttempts)
-            {
-                Log.HandlerFailed(_logger, failure, _queue, attempt + 1);
-                await RejectAsync(channel, deliveryTag, properties, body, failure).ConfigureAwait(false);
-                return;
-            }
-
-            var delay = Backoff.Exponential(_options.RetryDelay, attempt, MaxRetryDelay);
-            Log.HandlerFailedRetrying(_logger, failure, _queue, attempt + 1, _options.MaxRetryAttempts + 1, delay);
-            try
-            {
-                await Task.Delay(delay, _stopping.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
+                break;
+            case DeliveryOutcome.Requeue:
                 await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: true).ConfigureAwait(false);
-                return;
-            }
+                break;
+            default:
+                await RejectAsync(channel, deliveryTag, properties, body, result.Error).ConfigureAwait(false);
+                break;
         }
     }
 
@@ -263,12 +210,13 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         if (!_options.DeadLetterEnabled)
         {
             await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: false).ConfigureAwait(false);
-            RabbitMqMetrics.RecordRejected(_queue, "dropped", exception);
+            _dispatcher.ReportRejected(deadLettered: false, exception);
             return;
         }
 
         try
         {
+            var info = _dispatcher.DescribeRejection(exception);
             var deadLetterProperties = new BasicProperties(properties)
             {
                 Persistent = true,
@@ -276,10 +224,10 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
                     ? new Dictionary<string, object?>()
                     : new Dictionary<string, object?>(properties.Headers),
             };
-            deadLetterProperties.Headers[DeadLetterHeaders.OriginalQueue] = _queue;
-            deadLetterProperties.Headers[DeadLetterHeaders.ExceptionType] = exception?.GetType().FullName ?? "QueueX.NullMessage";
-            deadLetterProperties.Headers[DeadLetterHeaders.ExceptionMessage] = Truncate(exception?.Message ?? "Message body deserialized to null.");
-            deadLetterProperties.Headers[DeadLetterHeaders.FailedAt] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            deadLetterProperties.Headers[DeadLetterHeaders.OriginalQueue] = info.OriginalDestination;
+            deadLetterProperties.Headers[DeadLetterHeaders.ExceptionType] = info.ExceptionType;
+            deadLetterProperties.Headers[DeadLetterHeaders.ExceptionMessage] = info.ExceptionMessage;
+            deadLetterProperties.Headers[DeadLetterHeaders.FailedAt] = info.FailedAt.ToUnixTimeMilliseconds();
 
             // Confirmations are enabled on this channel, so this completes once the broker has the message.
             await channel.BasicPublishAsync(string.Empty, _deadLetterQueue, mandatory: true, deadLetterProperties, body).ConfigureAwait(false);
@@ -292,7 +240,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         }
 
         await channel.BasicAckAsync(deliveryTag, multiple: false).ConfigureAwait(false);
-        RabbitMqMetrics.RecordRejected(_queue, "dead_lettered", exception);
+        _dispatcher.ReportRejected(deadLettered: true, exception);
         Log.DeadLettered(_logger, _deadLetterQueue);
     }
 
@@ -359,9 +307,6 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
 
         return result;
     }
-
-    private static string Truncate(string value) =>
-        value.Length <= MaxHeaderMessageLength ? value : value[..MaxHeaderMessageLength];
 
     private sealed class Consumer(RabbitMqSubscription<TMessage> owner, IChannel channel) : AsyncDefaultBasicConsumer(channel)
     {

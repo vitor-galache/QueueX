@@ -2,7 +2,6 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using QueueX.Contracts;
-using QueueX.RabbitMQ.Consumer;
 
 namespace QueueX.IntegrationTests;
 

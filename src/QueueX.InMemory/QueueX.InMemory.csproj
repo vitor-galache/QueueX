@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>QueueX.InMemory</PackageId>
+    <Description>In-process provider for QueueX, built on System.Threading.Channels. Same delivery semantics as the broker providers (retries, dead-lettering, graceful shutdown) without a broker: for tests, local development and single-process apps.</Description>
+    <PackageTags>messaging;queue;in-memory;testing;channels</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\QueueX\QueueX.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+</Project>

@@ -9,6 +9,7 @@
     <PackageReference Include="Moq" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
 
   <ItemGroup>
@@ -17,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\QueueX.RabbitMQ\QueueX.RabbitMQ.csproj" />
+    <ProjectReference Include="..\..\src\QueueX.InMemory\QueueX.InMemory.csproj" />
   </ItemGroup>
 
 </Project>

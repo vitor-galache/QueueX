@@ -29,6 +29,8 @@ A reliability and performance release. It contains breaking changes; see [Migrat
 - Pluggable `IMessageSerializer`, with System.Text.Json (`UseSystemTextJson`) as the default.
 - OpenTelemetry: `send` and `process` spans with W3C trace context propagated through message headers, plus metrics following the messaging semantic conventions (`QueueXDiagnostics.ActivitySourceName` / `MeterName`).
 - `RabbitMqHealthCheck`.
+- `QueueX.InMemory`: an in-process provider built on System.Threading.Channels, with the same retry, dead-letter and shutdown semantics, plus `InMemoryBroker` helpers for tests (`WaitUntilIdleAsync`, `GetMessageCount`, `Drain`).
+- `MessageDispatcher<TMessage>` in `QueueX.Providers`: the shared delivery engine (deserialization, retries, ack/requeue/reject decision) that every provider uses, so new transports behave identically.
 - Native AOT and trimming compatibility (with a source-generated `JsonSerializerContext`).
 - Structured logging via `ILogger`.
 - Source Link and symbol packages.

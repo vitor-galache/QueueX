@@ -19,15 +19,6 @@ internal static partial class Log
     [LoggerMessage(12, LogLevel.Warning, "Shutdown timed out with {InFlight} message(s) still in flight on queue {Queue}; they will be redelivered")]
     public static partial void ShutdownTimedOut(ILogger logger, string queue, int inFlight);
 
-    [LoggerMessage(20, LogLevel.Warning, "Handler for queue {Queue} failed (attempt {Attempt}/{MaxAttempts}); retrying in {Delay}")]
-    public static partial void HandlerFailedRetrying(ILogger logger, Exception exception, string queue, int attempt, int maxAttempts, TimeSpan delay);
-
-    [LoggerMessage(21, LogLevel.Error, "Handler for queue {Queue} failed after {Attempts} attempt(s); rejecting message")]
-    public static partial void HandlerFailed(ILogger logger, Exception exception, string queue, int attempts);
-
-    [LoggerMessage(22, LogLevel.Error, "Message on queue {Queue} could not be deserialized as {MessageType}; rejecting message")]
-    public static partial void DeserializationFailed(ILogger logger, Exception? exception, string queue, string messageType);
-
     [LoggerMessage(23, LogLevel.Warning, "Message moved to dead-letter queue {DeadLetterQueue}")]
     public static partial void DeadLettered(ILogger logger, string deadLetterQueue);
 
