@@ -35,6 +35,19 @@ public class QueueOptions
     public int ConnectionRetryCount { get; set; } = 5;
 
     /// <summary>
+    /// Maximum number of channels the publisher keeps open, which bounds concurrent publishes.
+    /// Defaults to the processor count (minimum 4).
+    /// </summary>
+    public int PublisherChannelPoolSize { get; set; } = Math.Max(Environment.ProcessorCount, 4);
+
+    /// <summary>
+    /// When <see langword="true"/> (the default), <c>PublishAsync</c> completes only after the broker
+    /// confirms it has the message, and unroutable messages throw. Disable for maximum throughput
+    /// when occasional loss is acceptable.
+    /// </summary>
+    public bool PublisherConfirms { get; set; } = true;
+
+    /// <summary>
     /// Serializer options used for message payloads. For trimming/Native AOT, set a
     /// <see cref="JsonSerializerOptions.TypeInfoResolver"/> (for example a source-generated <c>JsonSerializerContext</c>).
     /// </summary>

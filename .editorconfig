@@ -33,3 +33,8 @@ dotnet_diagnostic.CA1848.severity = none
 dotnet_diagnostic.CA1873.severity = none
 dotnet_diagnostic.CA1812.severity = none
 dotnet_diagnostic.CA1062.severity = none
+
+[benchmarks/**.cs]
+# BenchmarkDotNet requires instance benchmark methods; lifetimes are handled by Global/IterationCleanup.
+dotnet_diagnostic.CA1822.severity = none
+dotnet_diagnostic.CA1001.severity = none

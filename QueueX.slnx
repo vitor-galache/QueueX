@@ -8,6 +8,9 @@
     <Project Path="tests/QueueX.Tests/QueueX.Tests.csproj" />
     <Project Path="tests/QueueX.IntegrationTests/QueueX.IntegrationTests.csproj" />
   </Folder>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/QueueX.Benchmarks/QueueX.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/QueueX.Examples/QueueX.Examples.csproj" />
   </Folder>
@@ -17,5 +20,8 @@
     <File Path="Directory.Packages.props" />
     <File Path="global.json" />
     <File Path="README.md" />
+    <File Path="README.pt-BR.md" />
+    <File Path="CHANGELOG.md" />
+    <File Path="docker-compose.yml" />
   </Folder>
 </Solution>
