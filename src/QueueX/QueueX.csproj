@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>QueueX</PackageId>
+    <Description>Lightweight, high-performance messaging for .NET. Core hosting and dependency-injection integration for QueueX providers.</Description>
+    <PackageTags>messaging;queue;rabbitmq;kafka;worker;hosted-service</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\QueueX.Abstractions\QueueX.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="QueueX.RabbitMQ" />
+    <InternalsVisibleTo Include="QueueX.Tests" />
+  </ItemGroup>
+
+</Project>
