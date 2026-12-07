@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using QueueX.Configuration;
+using QueueX.RabbitMQ.Configuration;
 using QueueX.RabbitMQ.Connection;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
@@ -10,7 +10,7 @@ namespace QueueX.Tests.RabbitMq;
 public class RabbitMqConnectionProviderTests
 {
     private static RabbitMqConnectionProvider CreateProvider(Mock<IConnectionFactory> factory, int retries = 3) =>
-        new(new QueueOptions { ConnectionRetryCount = retries }, NullLogger<RabbitMqConnectionProvider>.Instance, factory.Object)
+        new(new RabbitMqOptions { ConnectionRetryCount = retries }, NullLogger<RabbitMqConnectionProvider>.Instance, factory.Object)
         {
             RetryBaseDelay = TimeSpan.Zero,
         };
@@ -102,7 +102,7 @@ public class RabbitMqConnectionProviderTests
     [Fact]
     public void Factory_maps_options_and_enables_recovery()
     {
-        var factory = RabbitMqConnectionProvider.CreateFactory(new QueueOptions
+        var factory = RabbitMqConnectionProvider.CreateFactory(new RabbitMqOptions
         {
             Host = "broker",
             Port = 5673,
@@ -119,5 +119,21 @@ public class RabbitMqConnectionProviderTests
         Assert.Equal("billing", factory.ClientProvidedName);
         Assert.True(factory.AutomaticRecoveryEnabled);
         Assert.True(factory.TopologyRecoveryEnabled);
+    }
+
+    [Fact]
+    public void Connection_string_overrides_individual_settings()
+    {
+        var factory = RabbitMqConnectionProvider.CreateFactory(new RabbitMqOptions
+        {
+            ConnectionString = "amqp://app:secret@broker.internal:5673/orders",
+            Host = "ignored",
+        });
+
+        Assert.Equal("broker.internal", factory.HostName);
+        Assert.Equal(5673, factory.Port);
+        Assert.Equal("app", factory.UserName);
+        Assert.Equal("secret", factory.Password);
+        Assert.Equal("orders", factory.VirtualHost);
     }
 }

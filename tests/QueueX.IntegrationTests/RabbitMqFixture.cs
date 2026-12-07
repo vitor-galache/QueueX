@@ -1,4 +1,4 @@
-using QueueX.Configuration;
+using QueueX.RabbitMQ.Configuration;
 using QueueX.IntegrationTests;
 using RabbitMQ.Client;
 using Testcontainers.RabbitMq;
@@ -29,14 +29,11 @@ public sealed class RabbitMqFixture : IAsyncLifetime
         await _container.DisposeAsync();
     }
 
-    public void Configure(QueueOptions options)
+    public string ConnectionString => _container.GetConnectionString();
+
+    public void Configure(RabbitMqOptions options)
     {
-        var uri = new Uri(_container.GetConnectionString());
-        var credentials = Uri.UnescapeDataString(uri.UserInfo).Split(':', 2);
-        options.Host = uri.Host;
-        options.Port = uri.Port;
-        options.User = credentials[0];
-        options.Password = credentials[1];
+        options.ConnectionString = ConnectionString;
         options.ConnectionRetryCount = 0;
     }
 

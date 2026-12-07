@@ -1,10 +1,11 @@
-using System.Text.Json;
+using System.Globalization;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using QueueX.Configuration;
 using QueueX.Contracts;
 using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Diagnostics;
-using QueueX.RabbitMQ.Serialization;
+using QueueX.Serialization;
 using QueueX.RabbitMQ.Topology;
 using RabbitMQ.Client;
 
@@ -27,7 +28,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
     private readonly string _deadLetterQueue;
     private readonly MessageHandler<TMessage> _handler;
     private readonly ConsumerOptions _options;
-    private readonly JsonMessageSerializer _serializer;
+    private readonly IMessageSerializer _serializer;
     private readonly ILogger _logger;
 
     private readonly List<(IChannel Channel, string ConsumerTag)> _consumers = [];
@@ -42,7 +43,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         string queue,
         MessageHandler<TMessage> handler,
         ConsumerOptions options,
-        JsonMessageSerializer serializer,
+        IMessageSerializer serializer,
         ILogger logger)
     {
         _connections = connections;
@@ -163,7 +164,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         _stopping.Dispose();
     }
 
-    private async Task ProcessAsync(IChannel channel, ulong deliveryTag, IReadOnlyBasicProperties properties, ReadOnlyMemory<byte> body)
+    private async Task ProcessAsync(IChannel channel, ulong deliveryTag, bool redelivered, IReadOnlyBasicProperties properties, ReadOnlyMemory<byte> body)
     {
         Interlocked.Increment(ref _inFlight);
         try
@@ -174,7 +175,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
                 return;
             }
 
-            await ProcessCoreAsync(channel, deliveryTag, properties, body).ConfigureAwait(false);
+            await ProcessCoreAsync(channel, deliveryTag, redelivered, properties, body).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -190,14 +191,14 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         }
     }
 
-    private async Task ProcessCoreAsync(IChannel channel, ulong deliveryTag, IReadOnlyBasicProperties properties, ReadOnlyMemory<byte> body)
+    private async Task ProcessCoreAsync(IChannel channel, ulong deliveryTag, bool redelivered, IReadOnlyBasicProperties properties, ReadOnlyMemory<byte> body)
     {
         TMessage? message;
         try
         {
             message = _serializer.Deserialize<TMessage>(body.Span);
         }
-        catch (JsonException ex)
+        catch (Exception ex)
         {
             Log.DeserializationFailed(_logger, ex, _queue, typeof(TMessage).Name);
             await RejectAsync(channel, deliveryTag, properties, body, ex).ConfigureAwait(false);
@@ -211,12 +212,14 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
             return;
         }
 
+        var context = CreateContext(properties, redelivered);
         for (var attempt = 0; ; attempt++)
         {
             Exception? failure = null;
             try
             {
-                await _handler(message, _stopping.Token).ConfigureAwait(false);
+                var attemptContext = attempt == 0 ? context : context with { Attempt = attempt + 1 };
+                await _handler(message, attemptContext, _stopping.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
             {
@@ -260,6 +263,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         if (!_options.DeadLetterEnabled)
         {
             await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: false).ConfigureAwait(false);
+            RabbitMqMetrics.RecordRejected(_queue, "dropped", exception);
             return;
         }
 
@@ -288,6 +292,7 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         }
 
         await channel.BasicAckAsync(deliveryTag, multiple: false).ConfigureAwait(false);
+        RabbitMqMetrics.RecordRejected(_queue, "dead_lettered", exception);
         Log.DeadLettered(_logger, _deadLetterQueue);
     }
 
@@ -320,6 +325,41 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
         }
     }
 
+    private MessageContext CreateContext(IReadOnlyBasicProperties properties, bool redelivered) => new()
+    {
+        Destination = _queue,
+        MessageId = properties.MessageId,
+        CorrelationId = properties.CorrelationId,
+        SentAt = properties.IsTimestampPresent() ? DateTimeOffset.FromUnixTimeSeconds(properties.Timestamp.UnixTime) : null,
+        Redelivered = redelivered,
+        Headers = properties.Headers is { Count: > 0 } headers ? ConvertHeaders(headers) : new Dictionary<string, string>(0),
+    };
+
+    // AMQP header values arrive as byte[] (strings), numbers, timestamps or nested tables; expose the scalar ones as strings.
+    private static Dictionary<string, string> ConvertHeaders(IDictionary<string, object?> headers)
+    {
+        var result = new Dictionary<string, string>(headers.Count, StringComparer.Ordinal);
+        foreach (var (name, value) in headers)
+        {
+            var text = value switch
+            {
+                byte[] bytes => Encoding.UTF8.GetString(bytes),
+                string s => s,
+                AmqpTimestamp ts => ts.UnixTime.ToString(CultureInfo.InvariantCulture),
+                IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+                bool b => b ? "true" : "false",
+                _ => null,
+            };
+
+            if (text is not null)
+            {
+                result[name] = text;
+            }
+        }
+
+        return result;
+    }
+
     private static string Truncate(string value) =>
         value.Length <= MaxHeaderMessageLength ? value : value[..MaxHeaderMessageLength];
 
@@ -336,6 +376,6 @@ internal sealed class RabbitMqSubscription<TMessage> : IConsumerSubscription
             CancellationToken cancellationToken = default) =>
             // The body is owned by the client and only valid until this task completes;
             // everything (including dead-lettering) happens before then.
-            owner.ProcessAsync(Channel, deliveryTag, properties, body);
+            owner.ProcessAsync(Channel, deliveryTag, redelivered, properties, body);
     }
 }

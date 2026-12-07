@@ -1,12 +1,15 @@
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using QueueX.Configuration;
 using QueueX.Contracts;
+using QueueX.Diagnostics;
 
 namespace QueueX.Services;
 
 /// <summary>
 /// Hosts one subscription: starts it with the application and drains it on shutdown.
+/// Every handler execution gets its own DI scope, <see cref="MessageContext"/> and telemetry span.
 /// </summary>
 internal sealed class QueueConsumerHostedService<TConsumer, TMessage> : IHostedService, IAsyncDisposable
     where TConsumer : class, IMessageConsumer<TMessage>
@@ -41,13 +44,26 @@ internal sealed class QueueConsumerHostedService<TConsumer, TMessage> : IHostedS
 
     public ValueTask DisposeAsync() => _subscription?.DisposeAsync() ?? ValueTask.CompletedTask;
 
-    internal async ValueTask HandleAsync(TMessage message, CancellationToken cancellationToken)
+    internal async ValueTask HandleAsync(TMessage message, MessageContext context, CancellationToken cancellationToken)
     {
-        var scope = _scopeFactory.CreateAsyncScope();
-        await using (scope.ConfigureAwait(false))
+        using var activity = QueueXInstrumentation.StartProcess(_provider.Name, context);
+        var start = Stopwatch.GetTimestamp();
+        try
         {
-            var consumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
-            await consumer.HandleAsync(message, cancellationToken).ConfigureAwait(false);
+            var scope = _scopeFactory.CreateAsyncScope();
+            await using (scope.ConfigureAwait(false))
+            {
+                scope.ServiceProvider.GetRequiredService<MessageContextAccessor>().Context = context;
+                var consumer = scope.ServiceProvider.GetRequiredService<TConsumer>();
+                await consumer.HandleAsync(message, cancellationToken).ConfigureAwait(false);
+            }
         }
+        catch (Exception ex)
+        {
+            QueueXInstrumentation.RecordProcess(_provider.Name, context, start, ex, activity);
+            throw;
+        }
+
+        QueueXInstrumentation.RecordProcess(_provider.Name, context, start, null, activity);
     }
 }

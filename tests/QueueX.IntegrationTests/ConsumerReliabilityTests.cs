@@ -2,7 +2,6 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using QueueX.Contracts;
-using QueueX.Extensions;
 using QueueX.RabbitMQ.Consumer;
 
 namespace QueueX.IntegrationTests;
@@ -10,10 +9,10 @@ namespace QueueX.IntegrationTests;
 public class ConsumerReliabilityTests(RabbitMqFixture rabbit)
 {
     private IHost BuildHost(string queue, Probe probe, Action<QueueX.Configuration.ConsumerOptions>? configure = null, TimeSpan? shutdownTimeout = null) =>
-        TestHost.Build(rabbit, services =>
+        TestHost.Build(rabbit, queuex =>
         {
-            services.AddSingleton(probe);
-            services.AddQueueConsumer<PingConsumer, Ping>(queue, o =>
+            queuex.Services.AddSingleton(probe);
+            queuex.AddConsumer<PingConsumer, Ping>(queue, o =>
             {
                 o.RetryDelay = TimeSpan.FromMilliseconds(10);
                 configure?.Invoke(o);

@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
-using QueueX.Configuration;
+using System.Diagnostics;
 using QueueX.Contracts;
+using QueueX.RabbitMQ.Configuration;
 using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Serialization;
 using QueueX.RabbitMQ.Topology;
+using QueueX.Serialization;
 using RabbitMQ.Client;
 
 namespace QueueX.RabbitMQ.Publisher;
@@ -18,14 +20,8 @@ internal sealed class RabbitMqPublisher : IMessagePublisher, IAsyncDisposable
     /// <summary>Upper bound of unconfirmed messages per batch chunk.</summary>
     internal const int BatchWindow = 256;
 
-    private static readonly BasicProperties Properties = new()
-    {
-        Persistent = true,
-        ContentType = JsonMessageSerializer.ContentType,
-    };
-
     private readonly RabbitMqConnectionProvider _connections;
-    private readonly JsonMessageSerializer _serializer;
+    private readonly IMessageSerializer _serializer;
     private readonly CreateChannelOptions _channelOptions;
     private readonly bool _mandatory;
     private readonly SemaphoreSlim _slots;
@@ -33,7 +29,7 @@ internal sealed class RabbitMqPublisher : IMessagePublisher, IAsyncDisposable
     private readonly ConcurrentDictionary<string, bool> _declaredQueues = new(StringComparer.Ordinal);
     private int _disposed;
 
-    public RabbitMqPublisher(RabbitMqConnectionProvider connections, QueueOptions options, JsonMessageSerializer serializer)
+    public RabbitMqPublisher(RabbitMqConnectionProvider connections, RabbitMqOptions options, IMessageSerializer serializer)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(options.PublisherChannelPoolSize, 1, nameof(options.PublisherChannelPoolSize));
 
@@ -48,14 +44,18 @@ internal sealed class RabbitMqPublisher : IMessagePublisher, IAsyncDisposable
         _slots = new SemaphoreSlim(options.PublisherChannelPoolSize, options.PublisherChannelPoolSize);
     }
 
-    public ValueTask PublishAsync<TMessage>(TMessage message, string destination, CancellationToken cancellationToken = default)
+    public ValueTask PublishAsync<TMessage>(TMessage message, string destination, CancellationToken cancellationToken = default) =>
+        PublishAsync(message, destination, properties: null, cancellationToken);
+
+    public ValueTask PublishAsync<TMessage>(TMessage message, string destination, PublishProperties? properties, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
 
         // Serialize before leasing a channel so the lease is held only for network I/O.
-        var body = _serializer.Serialize(message);
+        var body = Serialize(message);
+        var basicProperties = CreateProperties(properties);
         return WithChannelAsync(
-            (channel, ct) => SendAsync(channel, destination, body, ct),
+            (channel, ct) => SendAsync(channel, destination, basicProperties, body, ct),
             destination,
             onNotSent: body.Dispose,
             cancellationToken);
@@ -75,7 +75,7 @@ internal sealed class RabbitMqPublisher : IMessagePublisher, IAsyncDisposable
                 {
                     foreach (var message in messages)
                     {
-                        pending.Add(SendAsync(channel, destination, _serializer.Serialize(message), ct).AsTask());
+                        pending.Add(SendAsync(channel, destination, CreateProperties(null), Serialize(message), ct).AsTask());
                         if (pending.Count == BatchWindow)
                         {
                             await Task.WhenAll(pending).ConfigureAwait(false);
@@ -98,8 +98,57 @@ internal sealed class RabbitMqPublisher : IMessagePublisher, IAsyncDisposable
     }
 
     /// <remarks>Ownership of <paramref name="body"/> passes to the client, which returns it to the pool once written.</remarks>
-    private ValueTask SendAsync(IChannel channel, string destination, PooledBufferWriter body, CancellationToken cancellationToken) =>
-        channel.BasicPublishAsync(string.Empty, destination, _mandatory, Properties, body.WrittenMemory, body, cancellationToken);
+    private ValueTask SendAsync(IChannel channel, string destination, BasicProperties properties, PooledBufferWriter body, CancellationToken cancellationToken) =>
+        channel.BasicPublishAsync(string.Empty, destination, _mandatory, properties, body.WrittenMemory, body, cancellationToken);
+
+    private PooledBufferWriter Serialize<TMessage>(TMessage message)
+    {
+        var body = new PooledBufferWriter();
+        try
+        {
+            _serializer.Serialize(message, body);
+            return body;
+        }
+        catch
+        {
+            body.Dispose();
+            throw;
+        }
+    }
+
+    private BasicProperties CreateProperties(PublishProperties? properties)
+    {
+        var basicProperties = new BasicProperties
+        {
+            Persistent = true,
+            ContentType = _serializer.ContentType,
+            MessageId = properties?.MessageId ?? Guid.CreateVersion7().ToString(),
+            CorrelationId = properties?.CorrelationId,
+            Timestamp = new AmqpTimestamp(DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
+        };
+
+        Dictionary<string, object?>? amqpHeaders = null;
+        if (properties?.Headers is { Count: > 0 } headers)
+        {
+            amqpHeaders = new Dictionary<string, object?>(headers.Count + 2, StringComparer.Ordinal);
+            foreach (var (name, value) in headers)
+            {
+                amqpHeaders[name] = value;
+            }
+        }
+
+        // Propagate the current trace (W3C traceparent/tracestate) so the consumer's span joins it,
+        // whether or not RabbitMQ.Client's own tracing is enabled.
+        if (Activity.Current is { } activity)
+        {
+            amqpHeaders ??= new Dictionary<string, object?>(2, StringComparer.Ordinal);
+            DistributedContextPropagator.Current.Inject(activity, amqpHeaders, static (carrier, name, value) =>
+                ((Dictionary<string, object?>)carrier!)[name] = value);
+        }
+
+        basicProperties.Headers = amqpHeaders;
+        return basicProperties;
+    }
 
     private async ValueTask WithChannelAsync(
         Func<IChannel, CancellationToken, ValueTask> send,

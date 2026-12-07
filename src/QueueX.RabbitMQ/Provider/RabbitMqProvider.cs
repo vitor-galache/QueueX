@@ -4,7 +4,7 @@ using QueueX.Contracts;
 using QueueX.RabbitMQ.Connection;
 using QueueX.RabbitMQ.Consumer;
 using QueueX.RabbitMQ.Publisher;
-using QueueX.RabbitMQ.Serialization;
+using QueueX.Serialization;
 
 namespace QueueX.RabbitMQ.Provider;
 
@@ -12,13 +12,13 @@ internal sealed class RabbitMqProvider : IQueueProvider
 {
     private readonly RabbitMqConnectionProvider _connections;
     private readonly RabbitMqPublisher _publisher;
-    private readonly JsonMessageSerializer _serializer;
+    private readonly IMessageSerializer _serializer;
     private readonly ILoggerFactory _loggerFactory;
 
     public RabbitMqProvider(
         RabbitMqConnectionProvider connections,
         RabbitMqPublisher publisher,
-        JsonMessageSerializer serializer,
+        IMessageSerializer serializer,
         ILoggerFactory loggerFactory)
     {
         _connections = connections;
@@ -27,7 +27,7 @@ internal sealed class RabbitMqProvider : IQueueProvider
         _loggerFactory = loggerFactory;
     }
 
-    public QueueProvider Provider => QueueProvider.RabbitMq;
+    public string Name => "rabbitmq";
 
     public IMessagePublisher Publisher => _publisher;
 

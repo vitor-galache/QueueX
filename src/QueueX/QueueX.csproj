@@ -15,7 +15,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="QueueX.RabbitMQ" />
     <InternalsVisibleTo Include="QueueX.Tests" />
   </ItemGroup>
 

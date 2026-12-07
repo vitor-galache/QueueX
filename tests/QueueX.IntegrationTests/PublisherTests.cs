@@ -1,19 +1,21 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using QueueX.Contracts;
+using QueueX.Extensions;
+using QueueX.RabbitMQ.Configuration;
 using QueueX.RabbitMQ.Extensions;
 
 namespace QueueX.IntegrationTests;
 
 public class PublisherTests(RabbitMqFixture rabbit)
 {
-    private (ServiceProvider Services, IMessagePublisher Publisher) Create(Action<QueueX.Configuration.QueueOptions>? configure = null)
+    private (ServiceProvider Services, IMessagePublisher Publisher) Create(Action<RabbitMqOptions>? configure = null)
     {
-        var services = new ServiceCollection().AddQueueX(o =>
+        var services = new ServiceCollection().AddQueueX(queuex => queuex.UseRabbitMq(o =>
         {
             rabbit.Configure(o);
             configure?.Invoke(o);
-        }).BuildServiceProvider();
+        })).BuildServiceProvider();
         return (services, services.GetRequiredService<IMessagePublisher>());
     }
 

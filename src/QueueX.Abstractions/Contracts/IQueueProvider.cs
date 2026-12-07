@@ -3,13 +3,15 @@ using QueueX.Configuration;
 namespace QueueX.Contracts;
 
 /// <summary>
-/// Transport-specific implementation used by QueueX (RabbitMQ, Kafka, ...).
-/// Providers are registered as singletons and own the broker connection.
+/// Transport implementation used by QueueX (RabbitMQ, Kafka, in-memory, ...).
+/// Providers are registered as singletons and own their broker connections.
 /// </summary>
 public interface IQueueProvider : IAsyncDisposable
 {
-    /// <summary>The provider kind.</summary>
-    QueueProvider Provider { get; }
+    /// <summary>
+    /// Messaging system name, used in telemetry (<c>messaging.system</c>), e.g. <c>rabbitmq</c>.
+    /// </summary>
+    string Name { get; }
 
     /// <summary>The provider's thread-safe publisher.</summary>
     IMessagePublisher Publisher { get; }
